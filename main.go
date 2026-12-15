@@ -82,6 +82,7 @@ type UserConfig struct {
 	ImageCodeTemplates    []ImageCodeTemplate       `json:"image_code_templates"`
 	Shortcuts             map[string]string         `json:"shortcuts"`
 	ToolButtons           []ToolButtonConfig        `json:"tool_buttons"`
+	HotUpdate             HotUpdateConfig           `json:"hot_update"`
 }
 
 type ToolButtonConfig struct {
@@ -1501,6 +1502,7 @@ func defaultUserConfig() UserConfig {
 		FormatTemplates: defaultAPIFormatTemplates(),
 		Shortcuts:       normalizeShortcutConfig(nil),
 		ToolButtons:     defaultToolButtonConfigs(),
+		HotUpdate:       defaultHotUpdateConfig(),
 	}
 }
 
@@ -1568,6 +1570,7 @@ func normalizeUserConfig(config UserConfig) UserConfig {
 	config.ImageCodeTemplates = normalizeImageCodeTemplates(config.ImageCodeTemplates, config.FormatTemplates)
 	config.Shortcuts = normalizeShortcutConfig(config.Shortcuts)
 	config.ToolButtons = normalizeToolButtonConfigs(config.ToolButtons)
+	config.HotUpdate = normalizeHotUpdateConfig(config.HotUpdate)
 	return config
 }
 
@@ -1601,7 +1604,7 @@ func saveUserConfig(config UserConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0644)
+	return os.WriteFile(path, data, 0600)
 }
 
 func saveUserConfigSilently(config UserConfig) {
@@ -9372,6 +9375,7 @@ func main() {
 			ImageCodeTemplates:    cloneImageCodeTemplates(imageCodeTemplates),
 			Shortcuts:             copyShortcutConfig(shortcutConfig),
 			ToolButtons:           copyToolButtonConfigs(toolButtonConfig),
+			HotUpdate:             savedConfig.HotUpdate,
 		})
 	}
 
@@ -9678,10 +9682,12 @@ func main() {
 	colorToolTabItem := container.NewTabItem("图色工具", rightToolPanel)
 	nodeTabItem = container.NewTabItem("节点工具", nodeTool.Content())
 	appInfoTabItem := container.NewTabItem("App信息", appInfoTool.Content())
+	hotUpdateTabItem := container.NewTabItem("热更新", newHotUpdateContent(w))
 	rightTabs = container.NewAppTabs(
 		colorToolTabItem,
 		nodeTabItem,
 		appInfoTabItem,
+		hotUpdateTabItem,
 	)
 	selectColorToolTab = func() {
 		if rightTabs != nil && colorToolTabItem != nil {
@@ -9718,6 +9724,14 @@ func main() {
 
 	// 设置拖放图片功能
 	w.SetOnDropped(func(pos fyne.Position, uris []fyne.URI) {
+		if rightTabs != nil && rightTabs.Selected() == hotUpdateTabItem && hotUpdateDropZone != nil && hotUpdateDropHandler != nil {
+			zonePos := fyne.CurrentApp().Driver().AbsolutePositionForObject(hotUpdateDropZone)
+			zoneSize := hotUpdateDropZone.Size()
+			if pos.X >= zonePos.X && pos.Y >= zonePos.Y && pos.X <= zonePos.X+zoneSize.Width && pos.Y <= zonePos.Y+zoneSize.Height {
+				hotUpdateDropHandler(uris)
+				return
+			}
+		}
 		// 处理拖放的文件
 		for _, uri := range uris {
 			filePath := uri.Path()
