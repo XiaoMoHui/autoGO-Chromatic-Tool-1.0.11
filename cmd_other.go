@@ -39,6 +39,17 @@ func adbExecCombined(str ...string) (string, error) {
 	return runADBCommand(true, str...)
 }
 
+func adbExecBytes(str ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), adbCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, adb, str...)
+	output, err := cmd.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return nil, fmt.Errorf("adb 命令超时（%s）", adbCommandTimeout)
+	}
+	return output, err
+}
+
 func runADBCommand(combined bool, str ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), adbCommandTimeout)
 	defer cancel()

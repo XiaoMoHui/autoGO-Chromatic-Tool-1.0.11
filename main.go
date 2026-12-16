@@ -14,6 +14,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -2592,6 +2593,19 @@ func captureScreenWithADB(deviceID string) (img image.Image, err error) {
 		return nil, fmt.Errorf("设备 ID 为空")
 	}
 
+	if virtualDisplayID == "" {
+		data, captureErr := adbExecBytes("-s", baseDeviceID, "exec-out", "screencap", "-p")
+		if captureErr == nil {
+			if decoded, decodeErr := png.Decode(bytes.NewReader(data)); decodeErr == nil {
+				return decoded, nil
+			} else {
+				log.Printf("[screenshot] exec-out PNG 解码失败，回退到设备临时文件: %v", decodeErr)
+			}
+		} else {
+			log.Printf("[screenshot] exec-out 截图失败，回退到设备临时文件: %v", captureErr)
+		}
+	}
+
 	localTempFile, err := ioutil.TempFile("", "screenshot_*.png")
 	if err != nil {
 		return nil, fmt.Errorf("创建临时文件失败: %v", err)
@@ -2811,7 +2825,7 @@ const (
 	maxRightMenuPoints                        = 20
 	colorPointTableVisibleRows                = 20
 	colorPointTableDefaultVisibleRows         = 12
-	colorPointTableRowHeight          float32 = 30
+	colorPointTableRowHeight          float32 = 26
 	colorPointTableHeaderHeight       float32 = 28
 	defaultRangeText                          = "0,0,0,0"
 	findTestMarkRadius                        = 10
@@ -3356,18 +3370,37 @@ func colorPointCoordinatesText() string {
 	return strings.Join(positions, "\n")
 }
 
-func parsePointPositionsText(text string) []image.Point {
-	lines := strings.FieldsFunc(text, func(r rune) bool {
-		return r == '\n' || r == '\r' || r == ';'
-	})
-
-	points := make([]image.Point, 0, len(lines))
-	for _, line := range lines {
-		x, y, ok := parsePointPosition(line)
-		if !ok {
-			continue
+func formatColorPointCoordinates(points []image.Point, format string) string {
+	pairs := make([]string, 0, len(points))
+	for _, point := range points {
+		pairs = append(pairs, fmt.Sprintf("{%d, %d}", point.X, point.Y))
+	}
+	joined := strings.Join(pairs, ", ")
+	switch format {
+	case "lua":
+		return "{" + joined + "}"
+	case "go":
+		return "[][]int{" + joined + "}"
+	default:
+		lines := make([]string, 0, len(points))
+		for _, point := range points {
+			lines = append(lines, fmt.Sprintf("%d, %d", point.X, point.Y))
 		}
-		points = append(points, image.Pt(x, y))
+		return strings.Join(lines, "\n")
+	}
+}
+
+var coordinateNumberPattern = regexp.MustCompile(`-?\d+`)
+
+func parsePointPositionsText(text string) []image.Point {
+	numbers := coordinateNumberPattern.FindAllString(text, -1)
+	points := make([]image.Point, 0, len(numbers)/2)
+	for i := 0; i+1 < len(numbers); i += 2 {
+		x, xErr := strconv.Atoi(numbers[i])
+		y, yErr := strconv.Atoi(numbers[i+1])
+		if xErr == nil && yErr == nil {
+			points = append(points, image.Pt(x, y))
+		}
 	}
 	return points
 }
@@ -7389,6 +7422,9 @@ func main() {
 
 	// 创建左侧工具栏按钮 - 使用带动画的截图按钮
 	var screenshotBtn *AnimatedScreenshotButton
+	continuousScreenshotRemaining := 0
+	continuousScreenshotInterval := time.Second
+	var continuousScreenshotTimer *time.Timer
 	// Resolve the screenshot source on the UI thread before capturing in the background.
 	selectedScreenshotCapture := func() func() (image.Image, error) {
 		if screenshotSourceIsRemote() {
@@ -7402,7 +7438,8 @@ func main() {
 			return captureScreenWithADB(deviceID)
 		}
 	}
-	captureScreenshot := func() {
+	var captureScreenshot func()
+	captureScreenshot = func() {
 		if screenshotBtn == nil || screenshotBtn.IsLoading() {
 			return
 		}
@@ -7432,6 +7469,7 @@ func main() {
 				if err != nil {
 					log.Printf("截图失败: %v", err)
 					dialog.ShowError(fmt.Errorf("截图失败: %v", err), w)
+					continuousScreenshotRemaining = 0
 					return
 				}
 
@@ -7501,10 +7539,48 @@ func main() {
 				if refreshColorList != nil {
 					refreshColorList()
 				}
+				if continuousScreenshotRemaining > 0 {
+					continuousScreenshotRemaining--
+					if continuousScreenshotRemaining > 0 {
+						continuousScreenshotTimer = time.AfterFunc(continuousScreenshotInterval, func() {
+							fyne.Do(captureScreenshot)
+						})
+					}
+				}
 			})
 		}()
 	}
 	screenshotBtn = NewAnimatedScreenshotButton("截图", theme.ContentCopyIcon(), captureScreenshot)
+	continuousScreenshotBtn := widget.NewButton("连续截图", func() {
+		countEntry := widget.NewEntry()
+		countEntry.SetText("10")
+		intervalEntry := widget.NewEntry()
+		intervalEntry.SetText("1")
+		form := dialog.NewForm("连续截图", "开始", "取消", []*widget.FormItem{
+			widget.NewFormItem("截图张数", countEntry),
+			widget.NewFormItem("间隔秒数", intervalEntry),
+		}, func(confirmed bool) {
+			if !confirmed {
+				return
+			}
+			count, countErr := strconv.Atoi(strings.TrimSpace(countEntry.Text))
+			interval, intervalErr := strconv.Atoi(strings.TrimSpace(intervalEntry.Text))
+			if countErr != nil || intervalErr != nil || count < 1 || count > 1000 || interval < 0 || interval > 3600 {
+				dialog.ShowError(fmt.Errorf("张数请输入 1 到 1000，间隔请输入 0 到 3600 秒"), w)
+				return
+			}
+			if screenshotBtn.IsLoading() {
+				return
+			}
+			if continuousScreenshotTimer != nil {
+				continuousScreenshotTimer.Stop()
+			}
+			continuousScreenshotRemaining = count
+			continuousScreenshotInterval = time.Duration(interval) * time.Second
+			captureScreenshot()
+		}, w)
+		form.Show()
+	})
 
 	importImage := func() {
 		// 使用系统原生文件打开对话框
@@ -8941,6 +9017,7 @@ func main() {
 		remoteStatusLabel,
 		magnifierThemeRow,
 		screenshotBtn,
+		continuousScreenshotBtn,
 		rotateRow,
 		importBtn,
 		rangeBtn,
@@ -8966,7 +9043,7 @@ func main() {
 	headerBg = canvas.NewRectangle(getHeaderBgColor(isDarkTheme))
 	headerBg.SetMinSize(fyne.NewSize(rightPanelMinWidth, 28))
 
-	idHeader = canvas.NewText("", getTextColor(isDarkTheme))
+	idHeader = canvas.NewText("序号", getTextColor(isDarkTheme))
 	checkHeader := canvas.NewText("勾选", getTextColor(isDarkTheme))
 	posHeader = canvas.NewText("坐标", getTextColor(isDarkTheme))
 	colorHeader = canvas.NewText("取色", getTextColor(isDarkTheme))
@@ -8978,17 +9055,25 @@ func main() {
 		header.TextStyle = fyne.TextStyle{Bold: true}
 	}
 
+	tableDividers := make([]*canvas.Rectangle, 0)
+	newTableCell := func(content fyne.CanvasObject) *fyne.Container {
+		divider := canvas.NewRectangle(currentThemePalette(isDarkTheme).Separator)
+		divider.SetMinSize(fyne.NewSize(1, 0))
+		tableDividers = append(tableDividers, divider)
+		return container.New(&verticalDividerLayout{}, content, divider)
+	}
+	headerCells := []*fyne.Container{
+		newTableCell(container.NewCenter(idHeader)),
+		newTableCell(container.NewCenter(checkHeader)),
+		newTableCell(container.NewCenter(posHeader)),
+		newTableCell(container.NewCenter(colorHeader)),
+		newTableCell(container.NewCenter(statusHeader)),
+		newTableCell(container.NewCenter(offsetHeader)),
+	}
 	tableHeader = container.NewStack(headerBg, container.New(&weightedGridLayout{
 		cols:    6,
-		weights: []float32{0.55, 1.0, 1.7, 1.6, 2.0, 1.45},
-	},
-		container.NewCenter(idHeader),
-		container.NewCenter(checkHeader),
-		container.NewCenter(posHeader),
-		container.NewCenter(colorHeader),
-		container.NewCenter(statusHeader),
-		container.NewCenter(offsetHeader),
-	))
+		weights: []float32{0.45, 0.9, 1.45, 1.2, 1.65, 1.2},
+	}, headerCells[0], headerCells[1], headerCells[2], headerCells[3], headerCells[4], headerCells[5]))
 
 	updateTableHeader = func() {
 		headerBg.FillColor = getHeaderBgColor(isDarkTheme)
@@ -8997,6 +9082,10 @@ func main() {
 		for _, header := range []*canvas.Text{idHeader, checkHeader, posHeader, colorHeader, statusHeader, offsetHeader} {
 			header.Color = textColor
 			header.Refresh()
+		}
+		for _, divider := range tableDividers {
+			divider.FillColor = currentThemePalette(isDarkTheme).Separator
+			divider.Refresh()
 		}
 	}
 
@@ -9026,7 +9115,7 @@ func main() {
 			coordEntry := newCommitEntry()
 
 			swatch := canvas.NewRectangle(color.Black)
-			swatch.SetMinSize(fyne.NewSize(56, 24))
+			swatch.SetMinSize(fyne.NewSize(38, 18))
 
 			rgbText := canvas.NewText("", getTextColor(isDarkTheme))
 			rgbText.Alignment = fyne.TextAlignCenter
@@ -9035,26 +9124,29 @@ func main() {
 
 			rowContent := container.New(&weightedGridLayout{
 				cols:    6,
-				weights: []float32{0.55, 1.0, 1.7, 1.6, 2.0, 1.45},
+				weights: []float32{0.45, 0.9, 1.45, 1.2, 1.65, 1.2},
 			},
-				container.NewCenter(idxText),
-				container.NewCenter(statusCheck),
-				coordEntry,
-				container.NewPadded(swatch),
-				container.NewCenter(rgbText),
-				offsetEntry,
+				newTableCell(container.NewCenter(idxText)),
+				newTableCell(container.NewCenter(statusCheck)),
+				newTableCell(coordEntry),
+				newTableCell(container.NewPadded(swatch)),
+				newTableCell(container.NewCenter(rgbText)),
+				newTableCell(offsetEntry),
 			)
 			return newClickableTableRow(transparent, rowContent, nil)
 		},
 		func(id widget.ListItemID, item fyne.CanvasObject) {
 			row := item.(*ClickableTableRow)
 			rowContent := row.content
-			idxText := rowContent.Objects[0].(*fyne.Container).Objects[0].(*canvas.Text)
-			statusCheck := rowContent.Objects[1].(*fyne.Container).Objects[0].(*ColorCheck)
-			coordEntry := rowContent.Objects[2].(*commitEntry)
-			swatch := rowContent.Objects[3].(*fyne.Container).Objects[0].(*canvas.Rectangle)
-			rgbText := rowContent.Objects[4].(*fyne.Container).Objects[0].(*canvas.Text)
-			offsetEntry := rowContent.Objects[5].(*commitEntry)
+			cellContent := func(index int) fyne.CanvasObject {
+				return rowContent.Objects[index].(*fyne.Container).Objects[0]
+			}
+			idxText := cellContent(0).(*fyne.Container).Objects[0].(*canvas.Text)
+			statusCheck := cellContent(1).(*fyne.Container).Objects[0].(*ColorCheck)
+			coordEntry := cellContent(2).(*commitEntry)
+			swatch := cellContent(3).(*fyne.Container).Objects[0].(*canvas.Rectangle)
+			rgbText := cellContent(4).(*fyne.Container).Objects[0].(*canvas.Text)
+			offsetEntry := cellContent(5).(*commitEntry)
 
 			textColor := getTextColor(isDarkTheme)
 			idxText.Color = textColor
@@ -9145,7 +9237,33 @@ func main() {
 	defaultColorPointOffset = strings.TrimSpace(uniformOffsetEntry.Text)
 	copyCoords := func() {
 		w.Canvas().Unfocus()
-		w.Clipboard().SetContent(colorPointCoordinatesText())
+		points := make([]image.Point, 0, len(colorPoints))
+		for _, point := range colorPoints {
+			x, y, ok := parsePointPosition(point.Position)
+			if ok {
+				points = append(points, image.Pt(x, y))
+			}
+		}
+		if len(points) == 0 {
+			return
+		}
+		formatSelect := widget.NewSelect([]string{"逐行坐标", "Lua 二维表", "Go 二维切片"}, nil)
+		formatSelect.SetSelected("逐行坐标")
+		dialog.NewForm("复制坐标", "复制", "取消", []*widget.FormItem{
+			widget.NewFormItem("格式", formatSelect),
+		}, func(confirmed bool) {
+			if !confirmed {
+				return
+			}
+			format := "lines"
+			switch formatSelect.Selected {
+			case "Lua 二维表":
+				format = "lua"
+			case "Go 二维切片":
+				format = "go"
+			}
+			w.Clipboard().SetContent(formatColorPointCoordinates(points, format))
+		}, w).Show()
 	}
 	registerCommand(commandCopyCoords, copyCoords)
 	copyCoordsBtn := widget.NewButton("复制坐标", copyCoords)
@@ -9852,6 +9970,25 @@ func main() {
 }
 
 // 带权重的网格布局，让不同列有不同的宽度
+type verticalDividerLayout struct{}
+
+func (verticalDividerLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	if len(objects) == 0 {
+		return fyne.NewSize(0, 0)
+	}
+	return objects[0].MinSize()
+}
+
+func (verticalDividerLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	if len(objects) < 2 {
+		return
+	}
+	objects[0].Move(fyne.NewPos(0, 0))
+	objects[0].Resize(size)
+	objects[1].Move(fyne.NewPos(fyne.Max(0, size.Width-1), 0))
+	objects[1].Resize(fyne.NewSize(1, size.Height))
+}
+
 type weightedGridLayout struct {
 	cols    int
 	weights []float32 // 每列的权重
