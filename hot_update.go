@@ -26,29 +26,38 @@ import (
 )
 
 const defaultRainyunEndpoint = "https://cn-nb1.rains3.com"
+const defaultKstoreUploadEndpoint = "https://upload.kstore.space"
+const defaultKstoreAPIEndpoint = "https://api.kstore.space"
 
 var hotUpdateDropZone fyne.CanvasObject
 var hotUpdateDropHandler func([]fyne.URI)
 
 type HotUpdateConfig struct {
-	Projects          []HotUpdateProject `json:"projects"`
-	SelectedProjectID string             `json:"selected_project_id"`
-	RainyunEndpoint   string             `json:"rainyun_endpoint"`
-	RainyunAccessKey  string             `json:"rainyun_access_key"`
-	RainyunSecretKey  string             `json:"rainyun_secret_key"`
+	Projects             []HotUpdateProject `json:"projects"`
+	SelectedProjectID    string             `json:"selected_project_id"`
+	RainyunEndpoint      string             `json:"rainyun_endpoint"`
+	RainyunAccessKey     string             `json:"rainyun_access_key"`
+	RainyunSecretKey     string             `json:"rainyun_secret_key"`
+	KstoreUploadEndpoint string             `json:"kstore_upload_endpoint"`
+	KstoreAPIEndpoint    string             `json:"kstore_api_endpoint"`
+	KstoreAccessToken    string             `json:"kstore_access_token"`
 }
 
 type HotUpdateProject struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Remark        string `json:"remark"`
-	ServerURL     string `json:"server_url"`
-	RainyunBucket string `json:"rainyun_bucket"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Remark         string   `json:"remark"`
+	LocalFilePaths []string `json:"local_file_paths"`
+	ServerURL      string   `json:"server_url"`
+	RainyunBucket  string   `json:"rainyun_bucket"`
+	KstoreFileID   string   `json:"kstore_file_id"`
 }
 
 func defaultHotUpdateConfig() HotUpdateConfig {
 	return HotUpdateConfig{
-		RainyunEndpoint: defaultRainyunEndpoint,
+		RainyunEndpoint:      defaultRainyunEndpoint,
+		KstoreUploadEndpoint: defaultKstoreUploadEndpoint,
+		KstoreAPIEndpoint:    defaultKstoreAPIEndpoint,
 	}
 }
 
@@ -57,14 +66,24 @@ func normalizeHotUpdateConfig(config HotUpdateConfig) HotUpdateConfig {
 	if config.RainyunEndpoint == "" {
 		config.RainyunEndpoint = defaultRainyunEndpoint
 	}
+	config.KstoreUploadEndpoint = strings.TrimRight(strings.TrimSpace(config.KstoreUploadEndpoint), "/")
+	if config.KstoreUploadEndpoint == "" {
+		config.KstoreUploadEndpoint = defaultKstoreUploadEndpoint
+	}
+	config.KstoreAPIEndpoint = strings.TrimRight(strings.TrimSpace(config.KstoreAPIEndpoint), "/")
+	if config.KstoreAPIEndpoint == "" {
+		config.KstoreAPIEndpoint = defaultKstoreAPIEndpoint
+	}
 	projects := make([]HotUpdateProject, 0, len(config.Projects))
 	seen := make(map[string]bool, len(config.Projects))
 	for _, project := range config.Projects {
 		project.ID = strings.TrimSpace(project.ID)
 		project.Name = strings.TrimSpace(project.Name)
 		project.Remark = strings.TrimSpace(project.Remark)
+		project.LocalFilePaths = normalizeHotUpdateFilePaths(project.LocalFilePaths)
 		project.ServerURL = strings.TrimSpace(project.ServerURL)
 		project.RainyunBucket = strings.TrimSpace(project.RainyunBucket)
+		project.KstoreFileID = strings.TrimSpace(project.KstoreFileID)
 		if project.ID == "" || project.Name == "" || seen[project.ID] {
 			continue
 		}
@@ -124,12 +143,14 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 	projectDetails := widget.NewLabel("尚未添加项目")
 	serverTarget := widget.NewCheck("上传到宝塔服务器", nil)
 	rainyunTarget := widget.NewCheck("上传到雨云对象存储", nil)
+	kstoreTarget := widget.NewCheck("上传到凯速存储", nil)
 	fileStatus := widget.NewLabel("尚未选择文件")
 	resultStatus := widget.NewLabel("")
 	resultStatus.Wrapping = fyne.TextWrapBreak
 	resultLog := container.NewGridWrap(fyne.NewSize(360, 140), container.NewVScroll(resultStatus))
 	var selectedFiles []string
 	pendingFiles := make(map[string]bool)
+	filePathStatus := make(map[string]string)
 	var refreshFiles func()
 	fileList := widget.NewList(
 		func() int { return len(selectedFiles) },
@@ -140,8 +161,15 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			row := object.(*fyne.Container)
 			label := row.Objects[0].(*widget.Label)
 			remove := row.Objects[1].(*widget.Button)
-			label.SetText(filepath.Base(selectedFiles[index]))
+			path := selectedFiles[index]
+			status := filePathStatus[filepath.Clean(path)]
+			labelText := path
+			if status != "" {
+				labelText += "（" + status + "）"
+			}
+			label.SetText(labelText)
 			remove.OnTapped = func() {
+				delete(filePathStatus, filepath.Clean(selectedFiles[index]))
 				selectedFiles = append(selectedFiles[:index], selectedFiles[index+1:]...)
 				refreshFiles()
 			}
@@ -162,13 +190,16 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 		projectSelect.SetSelected("")
 		if project := selectedProject(); project != nil {
 			projectSelect.SetSelected(projectOptionLabel(*project))
-			projectDetails.SetText(fmt.Sprintf("宝塔 API：%s\n雨云存储桶：%s", valueOr(project.ServerURL, "未配置"), valueOr(project.RainyunBucket, "未配置")))
+			projectDetails.SetText(fmt.Sprintf("宝塔 API：%s\n雨云存储桶：%s\n凯速目录 ID：%s", valueOr(project.ServerURL, "未配置"), valueOr(project.RainyunBucket, "未配置"), valueOr(project.KstoreFileID, "未配置")))
 			serverTarget.SetChecked(project.ServerURL != "")
 			rainyunTarget.SetChecked(project.RainyunBucket != "")
+			kstoreTarget.SetChecked(project.KstoreFileID != "")
+			addHotUpdateFiles(project.LocalFilePaths, &selectedFiles, pendingFiles, filePathStatus, refreshFiles)
 		} else {
 			projectDetails.SetText("尚未添加项目")
 			serverTarget.SetChecked(false)
 			rainyunTarget.SetChecked(false)
+			kstoreTarget.SetChecked(false)
 		}
 		projectSelect.Refresh()
 		refreshingProject = false
@@ -203,11 +234,19 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 		bucketEntry := widget.NewEntry()
 		bucketEntry.SetPlaceHolder("Rainyun 存储桶名称")
 		bucketEntry.SetText(project.RainyunBucket)
+		kstoreFileIDEntry := widget.NewEntry()
+		kstoreFileIDEntry.SetPlaceHolder("凯速目录 ID，例如 3145459")
+		kstoreFileIDEntry.SetText(project.KstoreFileID)
+		localFilePathsEntry := widget.NewMultiLineEntry()
+		localFilePathsEntry.SetPlaceHolder("每行填写一个本地文件路径")
+		localFilePathsEntry.SetText(strings.Join(project.LocalFilePaths, "\n"))
 		form := dialog.NewForm("项目配置", "保存", "取消", []*widget.FormItem{
 			widget.NewFormItem("项目名称", nameEntry),
 			widget.NewFormItem("项目备注", remarkEntry),
 			widget.NewFormItem("宝塔接收 API", serverEntry),
 			widget.NewFormItem("雨云存储桶", bucketEntry),
+			widget.NewFormItem("凯速目录 ID", kstoreFileIDEntry),
+			widget.NewFormItem("自动加载文件路径", localFilePathsEntry),
 		}, func(confirm bool) {
 			if !confirm {
 				return
@@ -217,8 +256,8 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 				dialog.ShowError(fmt.Errorf("项目名称不能为空"), parent)
 				return
 			}
-			if strings.TrimSpace(serverEntry.Text) == "" && strings.TrimSpace(bucketEntry.Text) == "" {
-				dialog.ShowError(fmt.Errorf("至少填写宝塔 API 或雨云存储桶"), parent)
+			if strings.TrimSpace(serverEntry.Text) == "" && strings.TrimSpace(bucketEntry.Text) == "" && strings.TrimSpace(kstoreFileIDEntry.Text) == "" {
+				dialog.ShowError(fmt.Errorf("至少填写一个上传平台配置"), parent)
 				return
 			}
 			for _, configured := range config.Projects {
@@ -235,6 +274,8 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			project.Remark = strings.TrimSpace(remarkEntry.Text)
 			project.ServerURL = strings.TrimSpace(serverEntry.Text)
 			project.RainyunBucket = strings.TrimSpace(bucketEntry.Text)
+			project.KstoreFileID = strings.TrimSpace(kstoreFileIDEntry.Text)
+			project.LocalFilePaths = parseHotUpdateFilePaths(localFilePathsEntry.Text)
 			for index := range config.Projects {
 				if config.Projects[index].ID == project.ID {
 					config.Projects[index] = project
@@ -244,7 +285,7 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			save()
 			refreshProject()
 		}, parent)
-		form.Resize(fyne.NewSize(680, 420))
+		form.Resize(fyne.NewSize(760, 620))
 		form.Show()
 	}
 
@@ -276,17 +317,26 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			save()
 		}, parent)
 	})
-	credentialsButton := widget.NewButton("雨云密钥设置", func() {
+	credentialsButton := widget.NewButton("密钥管理", func() {
 		endpointEntry := widget.NewEntry()
 		endpointEntry.SetText(config.RainyunEndpoint)
 		accessEntry := widget.NewEntry()
 		accessEntry.SetText(config.RainyunAccessKey)
 		secretEntry := widget.NewPasswordEntry()
 		secretEntry.SetText(config.RainyunSecretKey)
-		form := dialog.NewForm("雨云对象存储", "保存", "取消", []*widget.FormItem{
-			widget.NewFormItem("API 端点", endpointEntry),
-			widget.NewFormItem("Access Key", accessEntry),
-			widget.NewFormItem("Secret Key", secretEntry),
+		kstoreUploadEntry := widget.NewEntry()
+		kstoreUploadEntry.SetText(config.KstoreUploadEndpoint)
+		kstoreAPIEntry := widget.NewEntry()
+		kstoreAPIEntry.SetText(config.KstoreAPIEndpoint)
+		kstoreTokenEntry := widget.NewPasswordEntry()
+		kstoreTokenEntry.SetText(config.KstoreAccessToken)
+		form := dialog.NewForm("密钥管理", "保存", "取消", []*widget.FormItem{
+			widget.NewFormItem("雨云 API 端点", endpointEntry),
+			widget.NewFormItem("雨云 Access Key", accessEntry),
+			widget.NewFormItem("雨云 Secret Key", secretEntry),
+			widget.NewFormItem("凯速上传节点", kstoreUploadEntry),
+			widget.NewFormItem("凯速 API 地址", kstoreAPIEntry),
+			widget.NewFormItem("凯速 Access Token", kstoreTokenEntry),
 		}, func(confirm bool) {
 			if !confirm {
 				return
@@ -294,32 +344,50 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			config.RainyunEndpoint = strings.TrimRight(strings.TrimSpace(endpointEntry.Text), "/")
 			config.RainyunAccessKey = strings.TrimSpace(accessEntry.Text)
 			config.RainyunSecretKey = strings.TrimSpace(secretEntry.Text)
+			config.KstoreUploadEndpoint = strings.TrimRight(strings.TrimSpace(kstoreUploadEntry.Text), "/")
+			config.KstoreAPIEndpoint = strings.TrimRight(strings.TrimSpace(kstoreAPIEntry.Text), "/")
+			config.KstoreAccessToken = strings.TrimSpace(kstoreTokenEntry.Text)
 			save()
-			resultStatus.SetText("雨云配置已保存到本机应用配置")
+			resultStatus.SetText("密钥已保存到本机应用配置")
 		}, parent)
 		form.Resize(fyne.NewSize(720, 420))
 		form.Show()
 	})
-	var testRainyunButton *widget.Button
-	testRainyunButton = widget.NewButton("测试雨云连接", func() {
+	var testConnectionsButton *widget.Button
+	testConnectionsButton = widget.NewButton("测试连接", func() {
 		project := selectedProject()
-		if project == nil || project.RainyunBucket == "" || config.RainyunAccessKey == "" || config.RainyunSecretKey == "" {
-			dialog.ShowInformation("雨云对象存储", "请先选择已配置存储桶的项目并填写密钥。", parent)
+		if project == nil {
+			dialog.ShowInformation("测试连接", "请先选择项目。", parent)
 			return
 		}
-		bucket := project.RainyunBucket
+		testServer := serverTarget.Checked
+		testRainyun := rainyunTarget.Checked
+		testKstore := kstoreTarget.Checked
+		if !testServer && !testRainyun && !testKstore {
+			dialog.ShowInformation("测试连接", "请先勾选要测试的上传目标。", parent)
+			return
+		}
+		if testServer && project.ServerURL == "" {
+			dialog.ShowInformation("测试连接", "当前项目没有配置宝塔 API。", parent)
+			return
+		}
+		if testRainyun && (project.RainyunBucket == "" || config.RainyunAccessKey == "" || config.RainyunSecretKey == "") {
+			dialog.ShowInformation("测试连接", "请先配置雨云存储桶和密钥。", parent)
+			return
+		}
+		if testKstore && (project.KstoreFileID == "" || config.KstoreAccessToken == "") {
+			dialog.ShowInformation("测试连接", "请先配置凯速目录 ID 和 Access Token。", parent)
+			return
+		}
+		projectCopy := *project
 		configCopy := config
-		testRainyunButton.Disable()
-		resultStatus.SetText("正在测试雨云存储桶…")
+		testConnectionsButton.Disable()
+		resultStatus.SetText("正在测试所选连接…")
 		go func() {
-			err := testRainyunBucket(bucket, configCopy)
+			results := testHotUpdateConnections(projectCopy, configCopy, testServer, testRainyun, testKstore)
 			fyne.Do(func() {
-				testRainyunButton.Enable()
-				if err != nil {
-					resultStatus.SetText("雨云连接失败：" + err.Error())
-					return
-				}
-				resultStatus.SetText("雨云连接成功，存储桶可访问")
+				testConnectionsButton.Enable()
+				resultStatus.SetText(strings.Join(results, "\n"))
 			})
 		}()
 	})
@@ -332,12 +400,13 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			}
 			return
 		}
-		addHotUpdateFiles(paths, &selectedFiles, pendingFiles, refreshFiles)
+		addHotUpdateFiles(paths, &selectedFiles, pendingFiles, filePathStatus, refreshFiles)
 	})
 	dropHint := widget.NewLabel("将文件拖到此处，或点击“选择多个文件”")
 	dropHint.Alignment = fyne.TextAlignCenter
 	clearFiles := widget.NewButton("清空文件", func() {
 		selectedFiles = nil
+		clear(filePathStatus)
 		refreshFiles()
 		resultStatus.SetText("")
 	})
@@ -350,7 +419,7 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 		for _, uri := range uris {
 			paths = append(paths, uri.Path())
 		}
-		addHotUpdateFiles(paths, &selectedFiles, pendingFiles, refreshFiles)
+		addHotUpdateFiles(paths, &selectedFiles, pendingFiles, filePathStatus, refreshFiles)
 	}
 	uploadButton.OnTapped = func() {
 		project := selectedProject()
@@ -362,8 +431,16 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 			dialog.ShowInformation("热更新", "请先选择文件。", parent)
 			return
 		}
-		if !serverTarget.Checked && !rainyunTarget.Checked {
+		if len(pendingFiles) > 0 {
+			dialog.ShowInformation("热更新", "正在检查本地文件路径，请稍候再上传。", parent)
+			return
+		}
+		if !serverTarget.Checked && !rainyunTarget.Checked && !kstoreTarget.Checked {
 			dialog.ShowInformation("热更新", "请至少选择一个上传目标。", parent)
+			return
+		}
+		if kstoreTarget.Checked && (project.KstoreFileID == "" || config.KstoreAccessToken == "") {
+			dialog.ShowInformation("热更新", "请填写凯速目录 ID 和 Access Token。", parent)
 			return
 		}
 		if rainyunTarget.Checked && (project.RainyunBucket == "" || config.RainyunAccessKey == "" || config.RainyunSecretKey == "") {
@@ -379,10 +456,11 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 		configCopy := config
 		uploadToServer := serverTarget.Checked
 		uploadToRainyun := rainyunTarget.Checked
+		uploadToKstore := kstoreTarget.Checked
 		uploadButton.Disable()
 		resultStatus.SetText("上传中…")
 		go func() {
-			results := uploadHotUpdateFiles(files, projectCopy, configCopy, uploadToServer, uploadToRainyun)
+			results := uploadHotUpdateFiles(files, projectCopy, configCopy, uploadToServer, uploadToRainyun, uploadToKstore)
 			fyne.Do(func() {
 				uploadButton.Enable()
 				resultStatus.SetText(strings.Join(results, "\n"))
@@ -392,7 +470,7 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 
 	refreshProject()
 	projectActions := container.NewHBox(addProject, editButton, deleteButton)
-	targets := container.NewVBox(serverTarget, rainyunTarget, credentialsButton, testRainyunButton)
+	targets := container.NewVBox(serverTarget, rainyunTarget, kstoreTarget, credentialsButton, testConnectionsButton)
 	content := container.NewVBox(
 		widget.NewLabel("项目"), projectSelect, projectDetails, projectActions,
 		widget.NewLabel("上传目标"), targets,
@@ -402,7 +480,7 @@ func newHotUpdateContent(parent fyne.Window) fyne.CanvasObject {
 	return container.NewVScroll(content)
 }
 
-func addHotUpdateFiles(paths []string, selectedFiles *[]string, pendingFiles map[string]bool, refresh func()) {
+func addHotUpdateFiles(paths []string, selectedFiles *[]string, pendingFiles map[string]bool, filePathStatus map[string]string, refresh func()) {
 	known := make(map[string]bool, len(*selectedFiles))
 	for _, path := range *selectedFiles {
 		known[filepath.Clean(path)] = true
@@ -414,41 +492,141 @@ func addHotUpdateFiles(paths []string, selectedFiles *[]string, pendingFiles map
 			continue
 		}
 		pendingFiles[path] = true
+		filePathStatus[path] = "检查中"
+		known[path] = true
 		candidates = append(candidates, path)
+		*selectedFiles = append(*selectedFiles, path)
 	}
 	if len(candidates) == 0 {
 		return
 	}
+	refresh()
 	go func() {
-		validFiles := make([]string, 0, len(candidates))
+		statuses := make(map[string]string, len(candidates))
 		for _, path := range candidates {
 			info, err := os.Stat(path)
-			if err == nil && info.Mode().IsRegular() {
-				validFiles = append(validFiles, path)
+			if err != nil {
+				statuses[path] = "路径不存在或无法读取"
+			} else if !info.Mode().IsRegular() {
+				statuses[path] = "不是文件"
+			} else {
+				statuses[path] = ""
 			}
 		}
 		fyne.Do(func() {
 			for _, path := range candidates {
 				delete(pendingFiles, path)
-			}
-			for _, path := range validFiles {
-				selected := false
-				for _, existing := range *selectedFiles {
-					if filepath.Clean(existing) == path {
-						selected = true
-						break
-					}
-				}
-				if !selected {
-					*selectedFiles = append(*selectedFiles, path)
-				}
+				filePathStatus[path] = statuses[path]
 			}
 			refresh()
 		})
 	}()
 }
 
-func uploadHotUpdateFiles(paths []string, project HotUpdateProject, config HotUpdateConfig, uploadToServer, uploadToRainyun bool) []string {
+func parseHotUpdateFilePaths(value string) []string {
+	return normalizeHotUpdateFilePaths(strings.Split(value, "\n"))
+}
+
+func normalizeHotUpdateFilePaths(paths []string) []string {
+	cleanPaths := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, path := range paths {
+		path = filepath.Clean(strings.TrimSpace(path))
+		if path == "" || path == "." || seen[path] {
+			continue
+		}
+		seen[path] = true
+		cleanPaths = append(cleanPaths, path)
+	}
+	return cleanPaths
+}
+
+func testHotUpdateConnections(project HotUpdateProject, config HotUpdateConfig, testServer, testRainyun, testKstore bool) []string {
+	results := make([]string, 0, 3)
+	if testServer {
+		started := time.Now()
+		err := testServerEndpoint(project.ServerURL)
+		if err != nil {
+			results = append(results, fmt.Sprintf("宝塔连接失败（%.2f 秒）：%v", time.Since(started).Seconds(), err))
+		} else {
+			results = append(results, fmt.Sprintf("宝塔连接成功（%.2f 秒）", time.Since(started).Seconds()))
+		}
+	}
+	if testRainyun {
+		started := time.Now()
+		err := testRainyunBucket(project.RainyunBucket, config)
+		if err != nil {
+			results = append(results, fmt.Sprintf("雨云连接失败（%.2f 秒）：%v", time.Since(started).Seconds(), err))
+		} else {
+			results = append(results, fmt.Sprintf("雨云连接成功（%.2f 秒）", time.Since(started).Seconds()))
+		}
+	}
+	if testKstore {
+		started := time.Now()
+		err := testKstoreDirectory(project.KstoreFileID, config)
+		if err != nil {
+			results = append(results, fmt.Sprintf("凯速连接失败（%.2f 秒）：%v", time.Since(started).Seconds(), err))
+		} else {
+			results = append(results, fmt.Sprintf("凯速连接成功（%.2f 秒）", time.Since(started).Seconds()))
+		}
+	}
+	return results
+}
+
+func testKstoreDirectory(fileID string, config HotUpdateConfig) error {
+	endpoint := fmt.Sprintf("%s/api/v1/file/list/%s?access_token=%s", strings.TrimRight(config.KstoreAPIEndpoint, "/"), url.PathEscape(fileID), url.QueryEscape(config.KstoreAccessToken))
+	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	response, err := (&http.Client{Timeout: 20 * time.Second}).Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d：%s", response.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var result struct {
+		Status *int   `json:"status"`
+		Msg    string `json:"msg"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("无法解析凯速目录响应：%s", strings.TrimSpace(string(body)))
+	}
+	if result.Status == nil {
+		return fmt.Errorf("凯速目录响应中缺少 status 字段")
+	}
+	if *result.Status != http.StatusOK {
+		return fmt.Errorf("API status %d：%s", *result.Status, result.Msg)
+	}
+	return nil
+}
+
+func testServerEndpoint(endpoint string) error {
+	request, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusMethodNotAllowed {
+		// path.php accepts POST uploads, so 405 on GET confirms the API is reachable.
+		return nil
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return fmt.Errorf("HTTP %d：%s", response.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+func uploadHotUpdateFiles(paths []string, project HotUpdateProject, config HotUpdateConfig, uploadToServer, uploadToRainyun, uploadToKstore bool) []string {
 	results := make([]string, 0, len(paths)*2)
 	var rainyunStarted time.Time
 	if uploadToRainyun {
@@ -477,6 +655,17 @@ func uploadHotUpdateFiles(paths []string, project HotUpdateProject, config HotUp
 			results = append(results, serverResults...)
 		}
 		results = append(results, fmt.Sprintf("宝塔耗时：%.2f 秒", time.Since(serverStarted).Seconds()))
+	}
+	if uploadToKstore {
+		started := time.Now()
+		for _, path := range paths {
+			if err := uploadFileToKstore(path, project.KstoreFileID, config); err != nil {
+				results = append(results, fmt.Sprintf("凯速 失败 %s：%v", filepath.Base(path), err))
+			} else {
+				results = append(results, fmt.Sprintf("凯速 成功 %s", filepath.Base(path)))
+			}
+		}
+		results = append(results, fmt.Sprintf("凯速耗时：%.2f 秒", time.Since(started).Seconds()))
 	}
 	return results
 }
@@ -616,6 +805,75 @@ func uploadFileToRainyun(path, bucket, projectName string, config HotUpdateConfi
 		Body:   file,
 	})
 	return err
+}
+
+func uploadFileToKstore(path, fileID string, config HotUpdateConfig) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if fileInfo.Size() > 1<<30 {
+		return fmt.Errorf("凯速单文件限制为 1.0 GB")
+	}
+	requestURL := fmt.Sprintf("%s/upload/%s?access_token=%s", strings.TrimRight(config.KstoreUploadEndpoint, "/"), url.PathEscape(fileID), url.QueryEscape(config.KstoreAccessToken))
+	requestBody, err := os.CreateTemp("", "autogo-kstore-*.multipart")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		requestBody.Close()
+		os.Remove(requestBody.Name())
+	}()
+	writer := multipart.NewWriter(requestBody)
+	part, err := writer.CreateFormFile("file", filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if _, err = io.Copy(part, file); err != nil {
+		return err
+	}
+	if err = writer.Close(); err != nil {
+		return err
+	}
+	bodyInfo, err := requestBody.Stat()
+	if err != nil {
+		return err
+	}
+	if _, err = requestBody.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	request, err := http.NewRequest(http.MethodPost, requestURL, requestBody)
+	if err != nil {
+		return err
+	}
+	request.ContentLength = bodyInfo.Size()
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	response, err := (&http.Client{Timeout: 5 * time.Minute}).Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	responseBody, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d：%s", response.StatusCode, strings.TrimSpace(string(responseBody)))
+	}
+	var result struct {
+		Code *int   `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(responseBody, &result); err != nil {
+		return fmt.Errorf("无法解析凯速响应：%s", strings.TrimSpace(string(responseBody)))
+	} else if result.Code == nil {
+		return fmt.Errorf("凯速响应中缺少 code 字段：%s", strings.TrimSpace(string(responseBody)))
+	} else if *result.Code != 0 {
+		return fmt.Errorf("API code %d：%s", *result.Code, result.Msg)
+	}
+	return nil
 }
 
 func testRainyunBucket(bucket string, config HotUpdateConfig) error {
