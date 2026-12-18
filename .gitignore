@@ -17,3 +17,6 @@ docs/**/*.md
 /.go-build-cache/
 /.gocache/
 /.gocache-local/
+
+# WorkBuddy local workspace
+/.workbuddy/

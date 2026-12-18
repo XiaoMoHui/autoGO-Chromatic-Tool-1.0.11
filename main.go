@@ -198,89 +198,91 @@ const (
 )
 
 const (
-	shortcutActionScreenshot = "screenshot"
-	shortcutActionImport     = "import_image"
-	shortcutActionRange      = "range_select"
-	shortcutActionAutoPick   = "auto_pick"
-	shortcutActionClearAll   = "clear_all"
-	commandCopyCoords        = "copy_coords"
-	commandPasteCoords       = "paste_coords"
-	commandApplyOffset       = "apply_offset"
-	commandClearOffset       = "clear_offset"
-	commandCopyCode          = "copy_code"
-	commandFindTest          = "find_test"
-	commandCodeTest          = "code_test"
-	commandCopyColor         = "copy_color"
-	commandCopyParams        = "copy_params"
-	commandFormatSettings    = "format_settings"
-	commandResetRange        = "reset_range"
-	commandCopyRange         = "copy_range"
-	commandResetZoom         = "reset_zoom"
-	commandOriginalSize      = "original_size"
-	commandClearFindMarks    = "clear_find_marks"
-	commandToggleGrid        = "toggle_grid"
-	commandToggleTheme       = "toggle_theme"
-	commandGrabNode          = "grab_node"
-	commandNodeCaptureSimple = "node_capture_simple"
-	commandNodeSearch        = "node_search"
-	commandNodePrevious      = "node_previous"
-	commandNodeNext          = "node_next"
-	commandNodeSelectAll     = "node_select_all"
-	commandNodeClearSelected = "node_clear_selected"
-	commandNodeTestSelector  = "node_test_selector"
-	commandNodeGenerateCode  = "node_generate_code"
-	commandNodeCopyCode      = "node_copy_code"
-	commandNodeCopyParams    = "node_copy_params"
-	commandNodeFormat        = "node_format"
-	commandAppInfoQuery      = "app_info_query"
-	commandAppInfoCopyName   = "app_info_copy_name"
-	commandAppInfoCopyPkg    = "app_info_copy_package"
-	commandAppInfoCopyLaunch = "app_info_copy_launcher"
-	commandAppInfoCopyActs   = "app_info_copy_activities"
-	commandFontLibrary       = "font_library"
+	shortcutActionScreenshot    = "screenshot"
+	shortcutActionImport        = "import_image"
+	shortcutActionRange         = "range_select"
+	shortcutActionAutoPick      = "auto_pick"
+	shortcutActionClearAll      = "clear_all"
+	commandCopyCoords           = "copy_coords"
+	commandPasteCoords          = "paste_coords"
+	commandApplyOffset          = "apply_offset"
+	commandClearOffset          = "clear_offset"
+	commandCopyCode             = "copy_code"
+	commandFindTest             = "find_test"
+	commandCodeTest             = "code_test"
+	commandCopyColor            = "copy_color"
+	commandCopyParams           = "copy_params"
+	commandFormatSettings       = "format_settings"
+	commandResetRange           = "reset_range"
+	commandCopyRange            = "copy_range"
+	commandResetZoom            = "reset_zoom"
+	commandOriginalSize         = "original_size"
+	commandClearFindMarks       = "clear_find_marks"
+	commandToggleGrid           = "toggle_grid"
+	commandToggleTheme          = "toggle_theme"
+	commandGrabNode             = "grab_node"
+	commandNodeCaptureSimple    = "node_capture_simple"
+	commandNodeSearch           = "node_search"
+	commandNodePrevious         = "node_previous"
+	commandNodeNext             = "node_next"
+	commandNodeSelectAll        = "node_select_all"
+	commandNodeClearSelected    = "node_clear_selected"
+	commandNodeTestSelector     = "node_test_selector"
+	commandNodeGenerateCode     = "node_generate_code"
+	commandNodeCopyCode         = "node_copy_code"
+	commandNodeCopyParams       = "node_copy_params"
+	commandNodeFormat           = "node_format"
+	commandAppInfoQuery         = "app_info_query"
+	commandAppInfoCopyName      = "app_info_copy_name"
+	commandAppInfoCopyPkg       = "app_info_copy_package"
+	commandAppInfoCopyLaunch    = "app_info_copy_launcher"
+	commandAppInfoCopyActs      = "app_info_copy_activities"
+	commandFontLibrary          = "font_library"
+	commandImageColorConversion = "image_color_conversion"
 )
 
 var defaultShortcutTexts = map[string]string{
-	shortcutActionScreenshot: "Ctrl+Z",
-	shortcutActionImport:     "Ctrl+L",
-	shortcutActionRange:      "Ctrl+R",
-	shortcutActionAutoPick:   "Ctrl+A",
-	shortcutActionClearAll:   "Ctrl+E",
-	commandCopyCoords:        "",
-	commandPasteCoords:       "",
-	commandApplyOffset:       "",
-	commandClearOffset:       "",
-	commandCopyCode:          "",
-	commandFindTest:          "",
-	commandCodeTest:          "",
-	commandCopyColor:         "",
-	commandCopyParams:        "",
-	commandFormatSettings:    "",
-	commandResetRange:        "",
-	commandCopyRange:         "",
-	commandResetZoom:         "",
-	commandOriginalSize:      "",
-	commandClearFindMarks:    "",
-	commandToggleGrid:        "",
-	commandToggleTheme:       "",
-	commandGrabNode:          "",
-	commandNodeCaptureSimple: "",
-	commandNodeSearch:        "",
-	commandNodePrevious:      "",
-	commandNodeNext:          "",
-	commandNodeSelectAll:     "",
-	commandNodeClearSelected: "",
-	commandNodeTestSelector:  "",
-	commandNodeGenerateCode:  "",
-	commandNodeCopyCode:      "",
-	commandNodeCopyParams:    "",
-	commandNodeFormat:        "",
-	commandAppInfoQuery:      "",
-	commandAppInfoCopyName:   "",
-	commandAppInfoCopyPkg:    "",
-	commandAppInfoCopyLaunch: "",
-	commandAppInfoCopyActs:   "",
-	commandFontLibrary:       "",
+	shortcutActionScreenshot:    "Ctrl+Z",
+	shortcutActionImport:        "Ctrl+L",
+	shortcutActionRange:         "Ctrl+R",
+	shortcutActionAutoPick:      "Ctrl+A",
+	shortcutActionClearAll:      "Ctrl+E",
+	commandCopyCoords:           "",
+	commandPasteCoords:          "",
+	commandApplyOffset:          "",
+	commandClearOffset:          "",
+	commandCopyCode:             "",
+	commandFindTest:             "",
+	commandCodeTest:             "",
+	commandCopyColor:            "",
+	commandCopyParams:           "",
+	commandFormatSettings:       "",
+	commandResetRange:           "",
+	commandCopyRange:            "",
+	commandResetZoom:            "",
+	commandOriginalSize:         "",
+	commandClearFindMarks:       "",
+	commandToggleGrid:           "",
+	commandToggleTheme:          "",
+	commandGrabNode:             "",
+	commandNodeCaptureSimple:    "",
+	commandNodeSearch:           "",
+	commandNodePrevious:         "",
+	commandNodeNext:             "",
+	commandNodeSelectAll:        "",
+	commandNodeClearSelected:    "",
+	commandNodeTestSelector:     "",
+	commandNodeGenerateCode:     "",
+	commandNodeCopyCode:         "",
+	commandNodeCopyParams:       "",
+	commandNodeFormat:           "",
+	commandAppInfoQuery:         "",
+	commandAppInfoCopyName:      "",
+	commandAppInfoCopyPkg:       "",
+	commandAppInfoCopyLaunch:    "",
+	commandAppInfoCopyActs:      "",
+	commandFontLibrary:          "",
+	commandImageColorConversion: "",
 }
 
 type commandDefinition struct {
@@ -331,6 +333,7 @@ var commandDefinitions = []commandDefinition{
 	{ID: commandAppInfoCopyLaunch, Label: "复制界面名称", Category: "App信息", DefaultToolbar: false},
 	{ID: commandAppInfoCopyActs, Label: "复制其它界面", Category: "App信息", DefaultToolbar: false},
 	{ID: commandFontLibrary, Label: "字库制作", Category: "工具", DefaultToolbar: false},
+	{ID: commandImageColorConversion, Label: "图色转换", Category: "工具", DefaultToolbar: false},
 }
 
 var pickModeOptions = []string{
@@ -8909,6 +8912,13 @@ func main() {
 	autoPickBtn := widget.NewButton(buttonTextWithShortcut("自动取色", shortcutActionAutoPick), startAutoPick)
 	autoPickBtn.Importance = widget.MediumImportance
 	registerCommand(shortcutActionAutoPick, startAutoPick)
+	imageColorConversionBtn := widget.NewButton("图色转换", func() {
+		showImageColorConversionDialog(w)
+	})
+	imageColorConversionBtn.Importance = widget.MediumImportance
+	registerCommand(commandImageColorConversion, func() {
+		showImageColorConversionDialog(w)
+	})
 	applyRangeCheck := widget.NewCheck("选取后应用范围", func(bool) {
 		if saveCurrentConfig != nil {
 			saveCurrentConfig()
@@ -9028,6 +9038,7 @@ func main() {
 		grabNodeBtn,
 		clearFindMarksBtn,
 		autoPickBtn,
+		imageColorConversionBtn,
 		pickModeSelect,
 		container.NewBorder(nil, nil, widget.NewLabel("取色个数"), nil, pickCountEntry),
 		applyRangeCheck,
