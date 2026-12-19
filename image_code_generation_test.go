@@ -38,3 +38,37 @@ func TestImageCodeGenerationFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildImageCodeWithSettings(t *testing.T) {
+	withColorPointsForTest(t, []ColorPoint{
+		{Position: "125, 814", Color: "#fefeef", Offset: "303030", Selected: true},
+		{Position: "135, 819", Color: "#fefbe9", Offset: "303030", Selected: true},
+	})
+	previousTemplates := imageCodeTemplates
+	previousRect := rectCoordEntry
+	previousAPI := apiFormatTemplates
+	defer func() {
+		imageCodeTemplates = previousTemplates
+		rectCoordEntry = previousRect
+		apiFormatTemplates = previousAPI
+	}()
+	rectCoordEntry = widget.NewEntry()
+	rectCoordEntry.SetText("121,809,151,834")
+	apiFormatTemplates = defaultAPIFormatTemplates()
+	imageCodeTemplates = normalizeImageCodeTemplates(nil, apiFormatTemplates)
+
+	settings := normalizeImageCodeSettings(imageCodeSettings{Format: "颜色字符串"}, "FindMultiColors")
+	if settings.TemplateID != "FindMultiColors" {
+		t.Fatalf("expected default template for FindMultiColors, got %q", settings.TemplateID)
+	}
+	if got, want := buildImageCodeWithSettings("FindMultiColors", "0.9", "0", settings), "fefeef-303030,10,5,fefbe9-303030"; got != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+
+	settings = normalizeImageCodeSettings(imageCodeSettings{TemplateID: "multi_slice", Format: "自定义模板", Name: "测试", Variable: "V"}, "FindMultiColors")
+	got := buildImageCodeWithSettings("FindMultiColors", "0.9", "0", settings)
+	want := `{Name: "测试", Rect: [4]int{121, 809, 151, 834}, Colors: "fefeef-303030,10,5,fefbe9-303030", Sim: 0.9},`
+	if got != want {
+		t.Fatalf("want %q, got %q", want, got)
+	}
+}

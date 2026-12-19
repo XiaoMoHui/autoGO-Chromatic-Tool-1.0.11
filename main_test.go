@@ -1477,3 +1477,13 @@ func TestCodeTestHighlightPointsFromResult(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultTableSplitOffsetShowsDefaultRows(t *testing.T) {
+	window := fyne.NewSize(1632, 972)
+	offset := defaultTableSplitOffset(window)
+	leading := float32(offset) * (window.Height - rightColorToolChromeHeight)
+	rows := (leading - colorPointTableHeaderHeight) / colorPointTableRowHeight
+	if int(rows+0.001) != colorPointTableDefaultVisibleRows {
+		t.Fatalf("expected %d visible rows, got %.2f (offset=%.4f leading=%.2f)", colorPointTableDefaultVisibleRows, rows, offset, leading)
+	}
+}

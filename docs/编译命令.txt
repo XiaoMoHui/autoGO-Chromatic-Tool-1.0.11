@@ -1,0 +1,15 @@
+Set-Location "F:\AutoGo\autoGO-Chromatic-Tool-1.0.11"
+
+$env:GOOS = "windows"
+$env:GOARCH = "amd64"
+$env:CGO_ENABLED = "1"
+$env:CC = "F:\AutoGo\mingw64\bin\gcc.exe"
+$env:GOCACHE = Join-Path (Get-Location) ".go-build-cache"
+
+# 嵌入图标和 Windows manifest
+rsrc -ico "build/logo.ico" -manifest "windows_icon.manifest" -arch amd64 -o "rsrc_windows_amd64.syso"
+if ($LASTEXITCODE -ne 0) { throw "图标资源生成失败" }
+
+# 编译带图标、隐藏控制台的 EXE，自动嵌入 OpenCV 库
+go build -trimpath -ldflags="-s -w -H windowsgui" -o "build/AutoGo图色助手.exe" .
+if ($LASTEXITCODE -ne 0) { throw "EXE 编译失败" }

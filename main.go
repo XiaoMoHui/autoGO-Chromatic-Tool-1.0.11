@@ -51,6 +51,7 @@ type TabData struct {
 	imageViewer        *ImageViewer // 该标签页的图像查看器
 	generatedCode      string       // 该标签页生成的代码
 	nodeToolOnly       bool         // 是否为节点工具专用页
+	independentColor   bool         // 是否使用独立取色数据（不与其它标签页共享）
 }
 
 type UserConfig struct {
@@ -144,8 +145,9 @@ var (
 	// 放大镜显示状态
 	magnifierEnabled = true
 
-	// 代码显示框
-	codeDisplayEntry *widget.Entry
+	// 代码显示框（与找色测试结果共用同一个输出框）
+	codeDisplayEntry        *widget.Entry
+	codeDisplayShowsResult  bool
 
 	// 图色面板 API 字段刷新回调
 	updateImagesAPIFields func() string
@@ -1231,6 +1233,31 @@ func initialWindowSize(widthRatio, heightRatio float32) fyne.Size {
 		float32(screenWidth)/scale*widthRatio,
 		float32(screenHeight)/scale*heightRatio,
 	)
+}
+
+// rightColorToolChromeHeight 是右侧图色工具页里不属于工具栏内容与取色表格的固定高度：
+// 窗口上下内边距(8) + 主标签栏(40) + 右侧标签栏(40) + 分割条(8)。
+const rightColorToolChromeHeight float32 = 96
+
+func defaultColorTableHeight() float32 {
+	return colorPointTableHeaderHeight + colorPointTableRowHeight*colorPointTableDefaultVisibleRows
+}
+
+// defaultTableSplitOffset 计算右侧图色工具页的初始上下分割比例，
+// 让取色表格默认正好显示 colorPointTableDefaultVisibleRows 行。
+func defaultTableSplitOffset(windowSize fyne.Size) float64 {
+	available := windowSize.Height - rightColorToolChromeHeight
+	if available <= 0 {
+		return 0.5
+	}
+	offset := float64(defaultColorTableHeight() / available)
+	if offset < 0.05 {
+		return 0.05
+	}
+	if offset > 0.95 {
+		return 0.95
+	}
+	return offset
 }
 
 func splitOffsetForFixedRightWidth(totalWidth, leftWidth, rightWidth float32) float64 {
@@ -2828,7 +2855,7 @@ const (
 	maxRightMenuPoints                        = 20
 	colorPointTableVisibleRows                = 20
 	colorPointTableDefaultVisibleRows         = 12
-	colorPointTableRowHeight          float32 = 26
+	colorPointTableRowHeight          float32 = 30
 	colorPointTableHeaderHeight       float32 = 28
 	defaultRangeText                          = "0,0,0,0"
 	findTestMarkRadius                        = 10
@@ -2926,11 +2953,20 @@ func (s *imageScrollContainer) Scrolled(e *fyne.ScrollEvent) {
 // 全局颜色点列表，供右侧表格使用
 var colorPoints []ColorPoint
 
+// 全局共享取色数据：未开启“独立取色数据”的标签页共用这份颜色点和生成代码
+var sharedTabData = &TabData{}
+
 // 全局标签页数据映射：tabItem -> TabData
 var tabDataMap = make(map[*container.TabItem]*TabData)
 
 // 当前活动的标签页
 var currentTab *container.TabItem
+
+// 右侧“独立取色数据”勾选框（在 main 中创建）
+var independentColorCheck *widget.Check
+
+// 程序同步勾选框状态时忽略 OnChanged 回调
+var updatingIndependentColorCheck bool
 
 // 全局刷新表格函数，会在main中设置
 var refreshColorList func()
@@ -2968,21 +3004,102 @@ func saveCurrentTabData() {
 	}
 
 	// 保存颜色点列表（深拷贝）
-	tabData.colorPoints = make([]ColorPoint, len(colorPoints))
-	copy(tabData.colorPoints, colorPoints)
+	savedColorPoints := make([]ColorPoint, len(colorPoints))
+	copy(savedColorPoints, colorPoints)
+
+	// 保存生成的代码
+	savedCode := ""
+	if codeDisplayEntry != nil {
+		savedCode = codeDisplayEntry.Text
+	}
+
+	// 独立取色数据的标签页存入自身；其余标签页写入全局共享区
+	if tabData.independentColor {
+		tabData.colorPoints = savedColorPoints
+		tabData.generatedCode = savedCode
+	} else {
+		sharedTabData.colorPoints = savedColorPoints
+		sharedTabData.generatedCode = savedCode
+	}
 
 	// 保存矩形标记数据（深拷贝）
 	tabData.markRects = make([]MarkRect, len(imageViewer.markRects))
 	copy(tabData.markRects, imageViewer.markRects)
 	tabData.manualRectSelected = imageViewer.manualRectSelected
 
-	// 保存生成的代码
-	if codeDisplayEntry != nil {
-		tabData.generatedCode = codeDisplayEntry.Text
-	}
-
 	// 保存图像查看器引用
 	tabData.imageViewer = imageViewer
+}
+
+// 同步右侧“独立取色数据”勾选框状态
+func syncIndependentColorCheck(tab *container.TabItem) {
+	if independentColorCheck == nil {
+		return
+	}
+
+	enabled := false
+	checked := false
+	if tab != nil {
+		if tabData, ok := tabDataMap[tab]; ok && tabData != nil && tabData.imageViewer != nil && !tabData.nodeToolOnly {
+			enabled = true
+			checked = tabData.independentColor
+		}
+	}
+
+	updatingIndependentColorCheck = true
+	if independentColorCheck.Checked != checked {
+		independentColorCheck.SetChecked(checked)
+	}
+	updatingIndependentColorCheck = false
+
+	if enabled {
+		independentColorCheck.Enable()
+	} else {
+		independentColorCheck.Disable()
+	}
+	independentColorCheck.Refresh()
+}
+
+// 切换当前标签页的“独立取色数据”开关
+func handleIndependentColorToggle(checked bool) {
+	if currentTab == nil {
+		syncIndependentColorCheck(currentTab)
+		return
+	}
+
+	tabData, exists := tabDataMap[currentTab]
+	if !exists || tabData == nil || tabData.imageViewer == nil || tabData.nodeToolOnly {
+		syncIndependentColorCheck(currentTab)
+		return
+	}
+	if tabData.independentColor == checked {
+		return
+	}
+
+	savedCode := ""
+	if codeDisplayEntry != nil {
+		savedCode = codeDisplayEntry.Text
+	}
+
+	if checked {
+		// 切换为独立：把当前取色数据拷贝到本标签页，之后不再与其它截图共享
+		tabData.colorPoints = make([]ColorPoint, len(colorPoints))
+		copy(tabData.colorPoints, colorPoints)
+		tabData.generatedCode = savedCode
+		tabData.independentColor = true
+	} else {
+		// 切回共享：把本标签页当前取色数据写回共享区，其它共享标签页也能看到
+		sharedTabData.colorPoints = make([]ColorPoint, len(colorPoints))
+		copy(sharedTabData.colorPoints, colorPoints)
+		sharedTabData.generatedCode = savedCode
+		tabData.independentColor = false
+		tabData.colorPoints = nil
+		tabData.generatedCode = ""
+	}
+
+	if refreshColorList != nil {
+		refreshColorList()
+	}
 }
 
 // 恢复标签页数据
@@ -2995,12 +3112,14 @@ func restoreTabData(tab *container.TabItem) {
 		colorPoints = make([]ColorPoint, 0)
 		imageViewer = nil
 		setRectCoordText(defaultRangeText)
+		codeDisplayShowsResult = false
 		if codeDisplayEntry != nil {
 			codeDisplayEntry.SetText("")
 		}
 		if refreshColorList != nil {
 			refreshColorList()
 		}
+		syncIndependentColorCheck(tab)
 		return
 	}
 
@@ -3011,6 +3130,7 @@ func restoreTabData(tab *container.TabItem) {
 		colorPoints = make([]ColorPoint, 0)
 		imageViewer = nil
 		setRectCoordText(defaultRangeText)
+		codeDisplayShowsResult = false
 		if codeDisplayEntry != nil {
 			codeDisplayEntry.SetText("")
 		}
@@ -3025,6 +3145,7 @@ func restoreTabData(tab *container.TabItem) {
 				tabData.imageViewer.onActivated()
 			}
 		}
+		syncIndependentColorCheck(tab)
 		return
 	}
 
@@ -3032,9 +3153,15 @@ func restoreTabData(tab *container.TabItem) {
 		selectColorToolTab()
 	}
 
+	// 独立取色数据的标签页使用自己的颜色点；其余标签页共用全局共享的一份
+	colorSource := sharedTabData
+	if tabData.independentColor {
+		colorSource = tabData
+	}
+
 	// 恢复颜色点列表（深拷贝）
-	colorPoints = make([]ColorPoint, len(tabData.colorPoints))
-	copy(colorPoints, tabData.colorPoints)
+	colorPoints = make([]ColorPoint, len(colorSource.colorPoints))
+	copy(colorPoints, colorSource.colorPoints)
 
 	// 恢复图像查看器
 	imageViewer = tabData.imageViewer
@@ -3044,6 +3171,9 @@ func restoreTabData(tab *container.TabItem) {
 		imageViewer.markRects = make([]MarkRect, len(tabData.markRects))
 		copy(imageViewer.markRects, tabData.markRects)
 		imageViewer.manualRectSelected = tabData.manualRectSelected
+
+		// 把当前取色点同步到本标签页的图像上（共享模式下也能看到其它截图取的色点）
+		syncImageViewerMarksFromColorPoints()
 
 		// 更新矩形坐标显示
 		if tabData.manualRectSelected && len(tabData.markRects) > 0 && rectCoordEntry != nil {
@@ -3072,14 +3202,17 @@ func restoreTabData(tab *container.TabItem) {
 	}
 
 	// 恢复生成的代码
+	codeDisplayShowsResult = false
 	if codeDisplayEntry != nil {
-		codeDisplayEntry.SetText(tabData.generatedCode)
+		codeDisplayEntry.SetText(colorSource.generatedCode)
 	}
 
 	// 刷新表格显示
 	if refreshColorList != nil {
 		refreshColorList()
 	}
+
+	syncIndependentColorCheck(tab)
 }
 
 func parsePointPosition(pos string) (int, int, bool) {
@@ -7150,6 +7283,7 @@ func main() {
 			if updateRangeButton != nil {
 				updateRangeButton()
 			}
+			syncIndependentColorCheck(nil)
 		}
 	}
 
@@ -7529,16 +7663,7 @@ func main() {
 				fitImageToView(newImageViewer)
 				w.Canvas().Focus(newImageViewer)
 
-				// 清空颜色点列表和矩形区域
-				colorPoints = make([]ColorPoint, 0)
-				if rectCoordEntry != nil {
-					rectCoordEntry.SetText(defaultRangeText)
-				}
-				if codeDisplayEntry != nil {
-					codeDisplayEntry.SetText("")
-				}
-
-				// 刷新表格
+				// 取色数据由 restoreTabData 恢复（默认沿用全局共享取色数据）
 				if refreshColorList != nil {
 					refreshColorList()
 				}
@@ -7700,16 +7825,7 @@ func main() {
 					w.Canvas().Focus(newImageViewer)
 				}
 
-				// 清空颜色点列表和矩形区域
-				colorPoints = make([]ColorPoint, 0)
-				if rectCoordEntry != nil {
-					rectCoordEntry.SetText(defaultRangeText)
-				}
-				if codeDisplayEntry != nil {
-					codeDisplayEntry.SetText("")
-				}
-
-				// 刷新表格
+				// 取色数据由 restoreTabData 恢复（默认沿用全局共享取色数据）
 				if refreshColorList != nil {
 					refreshColorList()
 				}
@@ -7894,16 +8010,7 @@ func main() {
 		fitImageToView(newImageViewer)
 		w.Canvas().Focus(newImageViewer)
 
-		// 清空颜色点列表和矩形区域
-		colorPoints = make([]ColorPoint, 0)
-		if rectCoordEntry != nil {
-			rectCoordEntry.SetText(defaultRangeText)
-		}
-		if codeDisplayEntry != nil {
-			codeDisplayEntry.SetText("")
-		}
-
-		// 刷新表格
+		// 取色数据由 restoreTabData 恢复（默认沿用全局共享取色数据）
 		if refreshColorList != nil {
 			refreshColorList()
 		}
@@ -7932,17 +8039,18 @@ func main() {
 	themeBtn := widget.NewButtonWithIcon("配色", theme.ColorPaletteIcon(), toggleTheme)
 	themeBtn.Importance = widget.MediumImportance
 
-	// 创建代码显示框（多行只读文本框）
+	// 创建代码显示框（直接在图色面板内显示生成结果）
 	codeDisplayEntry = widget.NewMultiLineEntry()
-	codeDisplayEntry.SetPlaceHolder("生成的代码将显示在这里...")
+	codeDisplayEntry.SetPlaceHolder("找色测试结果 / 生成的代码将显示在这里")
 	codeDisplayEntry.Wrapping = fyne.TextWrapWord
 	codeDisplayEntry.TextStyle = fyne.TextStyle{Monospace: true}
+	codeDisplayEntry.SetMinRowsVisible(3)
 
-	// 控件初始化完成后绑定生成弹窗，按钮和快捷键共用入口。
-	var openGenerateCode func()
+	// 生成代码按钮与快捷键共用入口，直接把代码生成到图色面板
+	var refreshInlineCode func(showWarning bool)
 	generateCodeFunc := func() {
-		if openGenerateCode != nil {
-			openGenerateCode()
+		if refreshInlineCode != nil {
+			refreshInlineCode(true)
 		}
 	}
 	generateCodeBtn := widget.NewButtonWithIcon("生成代码", theme.DocumentCreateIcon(), generateCodeFunc)
@@ -9365,15 +9473,133 @@ func main() {
 		directionSelect.SetSelected("0: 从左到右，从上到下")
 	}
 	colorEntry := makeEntry("")
-	resultEntry := widget.NewMultiLineEntry()
-	resultEntry.SetPlaceHolder("找色测试结果将显示在这里...")
-	resultEntry.SetMinRowsVisible(5)
+
+	// 图色面板内联代码生成：模板/输出格式/名称/变量名直接放在面板里，
+	// 生成的成品代码显示在最下方的输入框。
+	codeSettings := imageCodeSettings{Format: "自定义模板", Name: "QQ", Variable: "Zhaosevar"}
+	codeSettings = normalizeImageCodeSettings(codeSettings, functionSelect.Selected)
+
+	codeTemplateSelect := widget.NewSelect(nil, nil)
+	codeFormatSelect := widget.NewSelect([]string{"自定义模板", "默认调用", "仅参数", "参数对象", "颜色字符串"}, nil)
+	codeNameEntry := widget.NewEntry()
+	codeVariableEntry := widget.NewEntry()
+	syncingCodeControls := false
+
+	refreshGeneratedCodeIfShown := func() {
+		if strings.TrimSpace(codeDisplayEntry.Text) != "" {
+			refreshInlineCode(false)
+		}
+	}
+	syncCodeControls := func() {
+		if imageCodeTemplates == nil {
+			imageCodeTemplates = normalizeImageCodeTemplates(nil, apiFormatTemplates)
+		}
+		codeSettings = normalizeImageCodeSettings(codeSettings, functionSelect.Selected)
+		syncingCodeControls = true
+		options := make([]string, 0, len(imageCodeTemplates))
+		selectedName := ""
+		for _, template := range imageCodeTemplates {
+			options = append(options, template.Name)
+			if template.ID == codeSettings.TemplateID {
+				selectedName = template.Name
+			}
+		}
+		codeTemplateSelect.Options = options
+		if selectedName != "" {
+			codeTemplateSelect.SetSelected(selectedName)
+		}
+		codeFormatSelect.SetSelected(codeSettings.Format)
+		codeNameEntry.SetText(codeSettings.Name)
+		codeVariableEntry.SetText(codeSettings.Variable)
+		codeTemplateSelect.Refresh()
+		codeFormatSelect.Refresh()
+		syncingCodeControls = false
+	}
+	codeTemplateSelect.OnChanged = func(name string) {
+		if syncingCodeControls {
+			return
+		}
+		for _, template := range imageCodeTemplates {
+			if template.Name == name {
+				codeSettings.TemplateID = template.ID
+				break
+			}
+		}
+		refreshGeneratedCodeIfShown()
+	}
+	codeFormatSelect.OnChanged = func(format string) {
+		if syncingCodeControls {
+			return
+		}
+		codeSettings.Format = format
+		refreshGeneratedCodeIfShown()
+	}
+	codeNameEntry.OnChanged = func(value string) {
+		if syncingCodeControls {
+			return
+		}
+		codeSettings.Name = value
+		refreshGeneratedCodeIfShown()
+	}
+	codeVariableEntry.OnChanged = func(value string) {
+		if syncingCodeControls {
+			return
+		}
+		codeSettings.Variable = value
+		refreshGeneratedCodeIfShown()
+	}
+
+	openCodeSettings := func() {
+		syncCodeControls()
+		showImageCodeSettingsDialog(w, functionSelect.Selected, codeSettings, func(settings imageCodeSettings) {
+			codeSettings = normalizeImageCodeSettings(settings, functionSelect.Selected)
+			syncCodeControls()
+			refreshGeneratedCodeIfShown()
+		})
+	}
+	openCodeTemplateEditor := func() {
+		codeSettings = normalizeImageCodeSettings(codeSettings, functionSelect.Selected)
+		showImageTemplateEditor(w, codeSettings.TemplateID, saveCurrentConfig, func(id string) {
+			if strings.TrimSpace(id) != "" {
+				codeSettings.TemplateID = id
+			} else {
+				codeSettings = normalizeImageCodeSettings(codeSettings, functionSelect.Selected)
+			}
+			syncCodeControls()
+			refreshGeneratedCodeIfShown()
+		})
+	}
+	codeCopyBtn := widget.NewButton("复制", func() {
+		if strings.TrimSpace(codeDisplayEntry.Text) == "" || codeDisplayShowsResult {
+			refreshInlineCode(true)
+		}
+		if text := codeDisplayEntry.Text; strings.TrimSpace(text) != "" && !codeDisplayShowsResult {
+			w.Clipboard().SetContent(text)
+		}
+	})
+	codeTemplateBtn := widget.NewButton("模板", func() {
+		openCodeTemplateEditor()
+	})
+	refreshInlineCode = func(showWarning bool) {
+		codeDisplayShowsResult = false
+		if len(selectedColorPoints()) == 0 {
+			codeDisplayEntry.SetText("")
+			if showWarning {
+				dialog.ShowInformation("提示", "请先选取并勾选颜色点", w)
+			}
+			return
+		}
+		codeSettings = normalizeImageCodeSettings(codeSettings, functionSelect.Selected)
+		codeDisplayEntry.SetText(buildImageCodeWithSettings(functionSelect.Selected, precisionEntry.Text, directionSelect.Selected, codeSettings))
+	}
+	syncCodeControls()
 	var refreshOCRColorEntry func()
 	updateImagesAPIFields = func() string {
 		colorText, _, code := buildImagesAPICode(functionSelect.Selected, precisionEntry.Text, directionSelect.Selected)
 		colorEntry.SetText(colorText)
-		if strings.TrimSpace(resultEntry.Text) != "" {
-			resultEntry.SetText("")
+		if codeDisplayShowsResult && codeDisplayEntry != nil {
+			codeDisplayEntry.SetText("")
+			codeDisplayShowsResult = false
 		}
 		if imageViewer != nil {
 			imageViewer.ClearFindTestHighlights()
@@ -9393,7 +9619,8 @@ func main() {
 			img = imageViewer.image
 		}
 		result, highlights := runImageFindTestResultAndHighlights(img, functionSelect.Selected, precisionEntry.Text, directionSelect.Selected)
-		resultEntry.SetText(result)
+		codeDisplayEntry.SetText(result)
+		codeDisplayShowsResult = true
 		if imageViewer != nil {
 			imageViewer.SetFindTestHighlights(highlights)
 		}
@@ -9414,7 +9641,7 @@ func main() {
 	}
 	registerCommand(commandCopyColor, copyColor)
 	openFormatSettings := func() {
-		generateCodeFunc()
+		openCodeSettings()
 	}
 	registerCommand(commandFormatSettings, openFormatSettings)
 	copyParams := func() {
@@ -9422,9 +9649,6 @@ func main() {
 		w.Clipboard().SetContent(params)
 	}
 	registerCommand(commandCopyParams, copyParams)
-	openGenerateCode = func() {
-		showImageCodeGenerationDialog(w, functionSelect.Selected, precisionEntry.Text, directionSelect.Selected, saveCurrentConfig)
-	}
 	colorParseBtn := widget.NewButton("颜色解析", func() {
 		showColorImportDialog(w, func(parsed parsedColorImport, points []ColorPoint) {
 			colorPoints = points
@@ -9511,10 +9735,16 @@ func main() {
 	compactBottomButton := func(button fyne.CanvasObject) fyne.CanvasObject {
 		return container.New(&compactButtonWidthLayout{reduce: 16}, button)
 	}
-	bottomActionButtons := container.NewGridWithColumns(3,
-		compactBottomButton(generateCodeBtn),
-		compactBottomButton(findTestBtn),
-		compactBottomButton(codeTestBtn),
+	bottomActionButtons := container.New(compactVBoxLayout{spacing: 2},
+		container.NewGridWithColumns(3,
+			compactBottomButton(generateCodeBtn),
+			compactBottomButton(codeCopyBtn),
+			compactBottomButton(codeTemplateBtn),
+		),
+		container.NewGridWithColumns(2,
+			compactBottomButton(findTestBtn),
+			compactBottomButton(codeTestBtn),
+		),
 	)
 	ocrFunctionSelect := widget.NewSelect([]string{"ocr", "findstr"}, nil)
 	ocrFunctionSelect.SetSelected("ocr")
@@ -9547,7 +9777,7 @@ func main() {
 	ocrColsEntry := makeEntry("1")
 	ocrResultEntry := widget.NewMultiLineEntry()
 	ocrResultEntry.SetPlaceHolder("识别文字及坐标将显示在这里")
-	ocrResultEntry.SetMinRowsVisible(5)
+	ocrResultEntry.SetMinRowsVisible(3)
 	ocrFontPathEntry := makeEntry("")
 	ocrFontPathEntry.Hide()
 	ocrFontHistory := normalizeFontLibPaths(userConfig.FontLibPaths)
@@ -9761,22 +9991,40 @@ func main() {
 	refreshOCRPathUI()
 	refreshOCRColorEntry()
 
-	toolForm := container.NewVBox(
+	independentColorCheck = widget.NewCheck("独立取色数据（仅当前标签页）", func(checked bool) {
+		if updatingIndependentColorCheck {
+			return
+		}
+		handleIndependentColorToggle(checked)
+	})
+	independentColorCheck.Disable()
+
+	toolForm := container.New(compactVBoxLayout{spacing: 2},
+		independentColorCheck,
 		container.NewGridWithColumns(4, clearAllBtn, copyCoordsBtn, pasteCoordsBtn, colorParseBtn),
 		container.NewBorder(nil, nil, container.NewHBox(clearOffsetBtn, uniformOffsetBtn), nil, uniformOffsetEntry),
 		container.NewAppTabs(
-			container.NewTabItem("图色面板", container.NewVBox(
-				container.NewBorder(nil, nil, widget.NewLabel("精度"), nil, precisionEntry),
+			container.NewTabItem("图色面板", container.New(compactVBoxLayout{spacing: 2},
+				container.NewGridWithColumns(2,
+					container.NewBorder(nil, nil, widget.NewLabel("精度"), nil, precisionEntry),
+					container.NewBorder(nil, nil, widget.NewLabel("方向"), nil, directionSelect),
+				),
 				container.NewBorder(nil, nil, widget.NewLabel("函数"), nil, functionSelect),
-				container.NewBorder(nil, nil, widget.NewLabel("方向"), nil, directionSelect),
 				container.NewBorder(nil, nil, widget.NewLabel("颜色"), widget.NewButton("复制", copyColor), colorEntry),
-				container.NewBorder(nil, nil, widget.NewLabel("结果"), nil, resultEntry),
 				bottomActionButtons,
+				container.NewGridWithColumns(2, codeTemplateSelect, codeFormatSelect),
+				container.NewGridWithColumns(2,
+					container.NewBorder(nil, nil, widget.NewLabel("名称"), nil, codeNameEntry),
+					container.NewBorder(nil, nil, widget.NewLabel("变量名"), nil, codeVariableEntry),
+				),
+				codeDisplayEntry,
 			)),
-			container.NewTabItem("点阵OCR", container.NewVBox(
+			container.NewTabItem("点阵OCR", container.New(compactVBoxLayout{spacing: 2},
 				container.NewBorder(nil, nil, widget.NewLabel("字库"), container.NewHBox(ocrRemoveFontBtn, ocrLoadFontBtn), ocrFontSelect),
-				container.NewBorder(nil, nil, widget.NewLabel("函数"), nil, ocrFunctionSelect),
-				container.NewBorder(nil, nil, widget.NewLabel("精度"), nil, ocrPrecisionEntry),
+				container.NewGridWithColumns(2,
+					container.NewBorder(nil, nil, widget.NewLabel("函数"), nil, ocrFunctionSelect),
+					container.NewBorder(nil, nil, widget.NewLabel("精度"), nil, ocrPrecisionEntry),
+				),
 				container.NewGridWithColumns(2,
 					container.NewBorder(nil, nil, widget.NewLabel("颜色"), nil, ocrColorEntry),
 					container.NewBorder(nil, nil, widget.NewLabel("查找"), nil, ocrSearchEntry),
@@ -9799,14 +10047,10 @@ func main() {
 		),
 	)
 
-	// A draggable horizontal splitter lets users choose how much space the
-	// coordinate list and the color-parameter controls receive. Start with
-	// roughly twelve rows visible in the normal window.
-	rightToolSplit := container.NewVSplit(tableBlock, toolForm)
-	defaultTableHeight := colorPointTableHeaderHeight + colorPointTableRowHeight*colorPointTableDefaultVisibleRows
-	if mainWindowSize.Height > 0 {
-		rightToolSplit.Offset = float64(defaultTableHeight / mainWindowSize.Height)
-	}
+	// 取色表格默认显示固定行数；下方工具栏放入独立的纵向滚动区，
+	// 避免下方内容最小高度把表格区域挤压变少。
+	rightToolSplit := container.NewVSplit(tableBlock, container.NewVScroll(toolForm))
+	rightToolSplit.Offset = defaultTableSplitOffset(mainWindowSize)
 	rightToolPanel := rightToolSplit
 	colorToolTabItem := container.NewTabItem("图色工具", rightToolPanel)
 	nodeTabItem = container.NewTabItem("节点工具", nodeTool.Content())
@@ -9952,16 +10196,7 @@ func main() {
 					fitImageToView(newImageViewer)
 					w.Canvas().Focus(newImageViewer)
 
-					// 清空颜色点列表和矩形区域
-					colorPoints = make([]ColorPoint, 0)
-					if rectCoordEntry != nil {
-						rectCoordEntry.SetText(defaultRangeText)
-					}
-					if codeDisplayEntry != nil {
-						codeDisplayEntry.SetText("")
-					}
-
-					// 刷新表格
+					// 取色数据由 restoreTabData 恢复（默认沿用全局共享取色数据）
 					if refreshColorList != nil {
 						refreshColorList()
 					}
@@ -9978,6 +10213,39 @@ func main() {
 	updateTableSelection()
 
 	w.ShowAndRun()
+}
+
+// compactVBoxLayout 与纵向排列一致，但使用可配置的紧凑间距。
+type compactVBoxLayout struct {
+	spacing float32
+}
+
+func (l compactVBoxLayout) MinSize(objects []fyne.CanvasObject) fyne.Size {
+	width, height := float32(0), float32(0)
+	for i, object := range objects {
+		size := object.MinSize()
+		if size.Width > width {
+			width = size.Width
+		}
+		height += size.Height
+		if i < len(objects)-1 {
+			height += l.spacing
+		}
+	}
+	return fyne.NewSize(width, height)
+}
+
+func (l compactVBoxLayout) Layout(objects []fyne.CanvasObject, size fyne.Size) {
+	y := float32(0)
+	for i, object := range objects {
+		minSize := object.MinSize()
+		object.Move(fyne.NewPos(0, y))
+		object.Resize(fyne.NewSize(size.Width, minSize.Height))
+		y += minSize.Height
+		if i < len(objects)-1 {
+			y += l.spacing
+		}
+	}
 }
 
 // 带权重的网格布局，让不同列有不同的宽度
