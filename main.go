@@ -342,12 +342,8 @@ var commandDefinitions = []commandDefinition{
 }
 
 var pickModeOptions = []string{
-	"随机取点",
-	"轮廓取点",
-	"高亮取点",
-	"高饱和取点",
-	"颜色分类轮廓",
-	"颜色分类随机",
+	autoPickModeSmart,
+	autoPickModeSeedOptimize,
 }
 
 var appThemeModeOptions = []string{
@@ -1516,7 +1512,7 @@ func defaultUserConfig() UserConfig {
 		Precision:            "0.90",
 		UniformOffset:        "202020",
 		PickCount:            "20个",
-		PickMode:             "轮廓取点",
+		PickMode:             autoPickModeSmart,
 		FunctionMode:         "findMultiColor",
 		DirectionMode:        "0: 从左到右，从上到下",
 		ScreenshotSource:     screenshotSourceADB,
@@ -8172,15 +8168,18 @@ func main() {
 	importBtn := widget.NewButtonWithIcon("载入", theme.FolderOpenIcon(), importImage)
 	importBtn.Importance = widget.MediumImportance
 
-	saveBtn := widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), func() {
+	saveCurrentTabImage := func() {
 		if imageViewer == nil || imageViewer.image == nil {
-			// 没有图像可保存
 			dialog.ShowInformation("提示", "当前没有可保存的图像", w)
 			return
 		}
 
-		// 保存当前图像的引用，避免在 goroutine 中被修改
+		// 保存当前选中标签页正在显示的图像（裁剪标签保存裁剪图，原图标签保存原图）
 		imgToSave := imageViewer.image
+		defaultName := "screenshot.png"
+		if currentTab != nil {
+			defaultName = defaultImageSaveName(currentTab.Text)
+		}
 
 		// 使用系统原生文件保存对话框
 		go func() {
@@ -8188,7 +8187,7 @@ func main() {
 				Filter("PNG 图片", "png").
 				Filter("JPEG 图片", "jpg", "jpeg").
 				Title("保存图片").
-				SetStartFile("screenshot.png").
+				SetStartFile(defaultName).
 				Save()
 
 			if err != nil {
@@ -8229,70 +8228,27 @@ func main() {
 				return
 			}
 		}()
-	})
+	}
+	saveBtn := widget.NewButtonWithIcon("保存", theme.DocumentSaveIcon(), saveCurrentTabImage)
 	saveBtn.Importance = widget.MediumImportance
 
-	rotateBtn := widget.NewButtonWithIcon("旋转", theme.MediaReplayIcon(), func() {
-		if imageViewer == nil || imageViewer.originalImage == nil {
-			return // 如果没有图像，不执行任何操作
-		}
-
-		// 计算新的旋转角度 (每次点击增加90度)
-		newDegrees := (imageViewer.rotationDegrees + 90) % 360
-
-		// 执行旋转
-		imageViewer.RotateImage(newDegrees)
-	})
-	rotateBtn.Importance = widget.MediumImportance
-
-	// 底部额外按钮
-	cutBtn := widget.NewButtonWithIcon("裁剪", theme.ContentCutIcon(), func() {
-		// 检查是否有图像
+	// 根据当前范围裁剪出新图片并打开到新标签页
+	cropCurrentImageToNewTab := func() {
 		if imageViewer == nil || imageViewer.image == nil {
 			dialog.ShowInformation("提示", "当前没有可裁剪的图像", w)
 			return
 		}
 
-		// 检查是否有选择矩形区域
-		if len(imageViewer.markRects) == 0 {
-			dialog.ShowInformation("提示", "请先使用鼠标在图像上拖动选择要裁剪的区域", w)
+		rangeText := ""
+		if rectCoordEntry != nil {
+			rangeText = rectCoordEntry.Text
+		}
+		cropRect, ok := resolveCropRect(imageViewer.image, rangeText, imageViewer.markRects)
+		if !ok {
+			dialog.ShowInformation("提示", "当前范围无效，请先框选范围或在范围坐标中输入 x1,y1,x2,y2", w)
 			return
 		}
 
-		// 获取选择区域的坐标
-		rect := imageViewer.markRects[0]
-
-		// 确保坐标是左上角到右下角的顺序
-		minX := min(rect.X1, rect.X2)
-		minY := min(rect.Y1, rect.Y2)
-		maxX := max(rect.X1, rect.X2)
-		maxY := max(rect.Y1, rect.Y2)
-
-		// 确保裁剪区域在图像范围内
-		bounds := imageViewer.image.Bounds()
-		if minX < bounds.Min.X {
-			minX = bounds.Min.X
-		}
-		if minY < bounds.Min.Y {
-			minY = bounds.Min.Y
-		}
-		if maxX > bounds.Max.X {
-			maxX = bounds.Max.X
-		}
-		if maxY > bounds.Max.Y {
-			maxY = bounds.Max.Y
-		}
-
-		// 检查裁剪区域是否有效
-		if minX >= maxX || minY >= maxY {
-			dialog.ShowInformation("提示", "选择的裁剪区域无效", w)
-			return
-		}
-
-		// 创建裁剪区域
-		cropRect := image.Rect(minX, minY, maxX, maxY)
-
-		// 裁剪图像
 		croppedImg := cropImage(imageViewer.image, cropRect)
 
 		// 保存当前标签页的数据
@@ -8301,27 +8257,20 @@ func main() {
 		// 创建新的图像查看器和标签页来展示裁剪后的图片
 		newImageViewer := NewImageViewer()
 		newMagnifier := NewMagnifierWidget()
-
-		// 创建图像容器
 		newImgContainer := container.New(&topLeftLayout{}, newImageViewer)
 		newScrollContainer := newImageScrollContainer(newImgContainer, newImageViewer)
 
-		// 设置引用
 		newImageViewer.scrollContainer = newScrollContainer
 		newImageViewer.magnifier = newMagnifier
 		configureImageViewer(newImageViewer)
-
-		// 设置裁剪后的图像
 		newImageViewer.SetImage(croppedImg)
 
-		// 创建新标签页
 		newScrollWithMagnifier := container.NewStack(newScrollContainer, newMagnifier)
 		tabCounter++
-		// 使用"裁剪_时间"作为标签名称
 		tabName := "裁剪_" + time.Now().Format("15:04:05")
 		newTab := container.NewTabItem(tabName, newScrollWithMagnifier)
 
-		// 初始化新标签页的数据
+		// 初始化新标签页数据（默认沿用全局共享取色数据）
 		tabDataMap[newTab] = &TabData{
 			colorPoints:        make([]ColorPoint, 0),
 			markRects:          make([]MarkRect, 0),
@@ -8331,23 +8280,19 @@ func main() {
 		}
 
 		tabs.Append(newTab)
-
-		// 切换到新标签页
 		tabs.Select(newTab)
 
-		// 更新当前标签页引用
+		// 更新当前标签页与图像引用
 		currentTab = newTab
-
-		// 更新当前的imageViewer引用为新标签页的viewer
 		imageViewer = newImageViewer
 		fitImageToView(newImageViewer)
 		w.Canvas().Focus(newImageViewer)
 
-		// 取色数据由 restoreTabData 恢复（默认沿用全局共享取色数据）
 		if refreshColorList != nil {
 			refreshColorList()
 		}
-	})
+	}
+	cutBtn := widget.NewButtonWithIcon("裁剪", theme.ContentCutIcon(), cropCurrentImageToNewTab)
 	cutBtn.Importance = widget.MediumImportance
 
 	// 字库制作按钮
@@ -9280,10 +9225,10 @@ func main() {
 
 		mode := strings.TrimSpace(pickModeSelect.Selected)
 		if mode == "" {
-			mode = autoPickModeRandom
+			mode = autoPickModeSmart
 		}
 		if !supportedAutoPickMode(mode) {
-			dialog.ShowInformation("提示", fmt.Sprintf("当前仅已实现「%s」、「%s」、「%s」、「%s」、「%s」和「%s」模式", autoPickModeRandom, autoPickModeContour, autoPickModeHighlight, autoPickModeHighSaturation, autoPickModeColorClassContour, autoPickModeColorClassRandom), w)
+			dialog.ShowInformation("提示", fmt.Sprintf("当前仅支持「%s」和「%s」模式", autoPickModeSmart, autoPickModeSeedOptimize), w)
 			return
 		}
 
@@ -9294,7 +9239,46 @@ func main() {
 		}
 
 		viewer := imageViewer
-		viewer.SetRangeSelectModeWithCallback(func(rect image.Rectangle) {
+
+		// 根据首点优化取色需要先设置第一个取色点作为基准
+		var seedPoint image.Point
+		if mode == autoPickModeSeedOptimize {
+			if len(colorPoints) == 0 {
+				dialog.ShowInformation("提示", "请先在图像上取第一个点，再使用「根据首点优化取色」", w)
+				return
+			}
+			baseX, baseY, ok := parsePointPosition(colorPoints[0].Position)
+			if !ok || !image.Pt(baseX, baseY).In(viewer.image.Bounds()) {
+				dialog.ShowInformation("提示", "第一个取色点不在当前图像范围内，请重新取第一个点", w)
+				return
+			}
+			seedPoint = image.Pt(baseX, baseY)
+			if count < 1 {
+				count = 1
+			}
+		}
+
+		// 解析当前已设置的范围：手动框选矩形优先，其次范围坐标输入框
+		currentRange := func() (image.Rectangle, bool) {
+			if viewer == nil || viewer.image == nil {
+				return image.Rectangle{}, false
+			}
+			if viewer.manualRectSelected && len(viewer.markRects) > 0 {
+				mark := normalizeMarkRect(viewer.markRects[0])
+				rect := normalizePickRect(viewer.image, inclusivePickRect(mark.X1, mark.Y1, mark.X2, mark.Y2))
+				if !rect.Empty() {
+					return rect, true
+				}
+			}
+			if rectCoordEntry != nil {
+				if rect, ok := parseRangePickRect(viewer.image, rectCoordEntry.Text); ok {
+					return rect, true
+				}
+			}
+			return image.Rectangle{}, false
+		}
+
+		runAutoPick := func(rect image.Rectangle) {
 			if imageViewer != viewer || viewer.image == nil {
 				dialog.ShowInformation("自动取色", "当前图像已切换，请重新框选", w)
 				return
@@ -9305,11 +9289,31 @@ func main() {
 				dialog.ShowInformation("自动取色", "选择的取色区域无效", w)
 				return
 			}
+			rectText := fmt.Sprintf("%d,%d,%d,%d", rect.Min.X, rect.Min.Y, rect.Max.X-1, rect.Max.Y-1)
 
-			message := fmt.Sprintf(
-				"确认在区域 %d,%d,%d,%d 内按「%s」生成 %d 个取色点？",
-				rect.Min.X, rect.Min.Y, rect.Max.X-1, rect.Max.Y-1, mode, count,
-			)
+			if mode == autoPickModeSeedOptimize && !seedPoint.In(rect) {
+				dialog.ShowInformation("自动取色", fmt.Sprintf("第一个取色点 (%d,%d) 不在取色范围 %s 内，请调整范围或重新设置首点", seedPoint.X, seedPoint.Y, rectText), w)
+				return
+			}
+
+			var message string
+			clearLabel := "清空并确认"
+			confirmLabel := "确认"
+			if mode == autoPickModeSeedOptimize {
+				extra := max(count-1, 0)
+				message = fmt.Sprintf(
+					"以首点 (%d,%d) 为基准，在区域 %s 内按「%s」补充 %d 个取色点（共 %d 个）？",
+					seedPoint.X, seedPoint.Y, rectText, mode, extra, count,
+				)
+				clearLabel = "保留首点并替换"
+				confirmLabel = "追加"
+			} else {
+				message = fmt.Sprintf(
+					"确认在区域 %s 内按「%s」生成 %d 个取色点？",
+					rectText, mode, count,
+				)
+			}
+
 			applyAutoPick := func(clearExisting bool) {
 				if imageViewer != viewer || viewer.image == nil {
 					dialog.ShowInformation("自动取色", "当前图像已切换，请重新框选", w)
@@ -9317,13 +9321,25 @@ func main() {
 				}
 
 				points := autoPickPoints(autoPickRequest{
-					Image: viewer.image,
-					Rect:  rect,
-					Count: count,
-					Mode:  mode,
+					Image:   viewer.image,
+					Rect:    rect,
+					Count:   count,
+					Mode:    mode,
+					Seed:    seedPoint,
+					HasSeed: mode == autoPickModeSeedOptimize,
 				})
 				if len(points) == 0 {
-					dialog.ShowInformation("自动取色", "未生成取色点，请尝试扩大选区或降低取色个数", w)
+					dialog.ShowInformation("自动取色", "未生成取色点，请尝试调整范围、取色个数或重新设置第一个点", w)
+					return
+				}
+				if mode == autoPickModeSeedOptimize {
+					if clearExisting {
+						viewer.ReplacePoints(points)
+					} else if len(points) > 1 {
+						viewer.AddPoints(points[1:])
+					} else {
+						viewer.Refresh()
+					}
 					return
 				}
 				if clearExisting {
@@ -9337,17 +9353,26 @@ func main() {
 			cancelBtn := widget.NewButtonWithIcon("取消", theme.CancelIcon(), func() {
 				autoPickDialog.Hide()
 			})
-			clearConfirmBtn := widget.NewButton("清空并确认", func() {
+			clearConfirmBtn := widget.NewButton(clearLabel, func() {
 				autoPickDialog.Hide()
 				applyAutoPick(true)
 			})
-			confirmBtn := widget.NewButtonWithIcon("确认", theme.ConfirmIcon(), func() {
+			confirmBtn := widget.NewButtonWithIcon(confirmLabel, theme.ConfirmIcon(), func() {
 				autoPickDialog.Hide()
 				applyAutoPick(false)
 			})
 			confirmBtn.Importance = widget.HighImportance
 			autoPickDialog.SetButtons([]fyne.CanvasObject{cancelBtn, clearConfirmBtn, confirmBtn})
 			autoPickDialog.Show()
+		}
+
+		// 已有范围时直接使用当前范围；没有范围时进入框选模式
+		if rect, ok := currentRange(); ok {
+			runAutoPick(rect)
+			return
+		}
+		viewer.SetRangeSelectModeWithCallback(func(rect image.Rectangle) {
+			runAutoPick(rect)
 		})
 	}
 	autoPickBtn := widget.NewButton(buttonTextWithShortcut("自动取色", shortcutActionAutoPick), startAutoPick)
@@ -9475,6 +9500,7 @@ func main() {
 		continuousScreenshotBtn,
 		rotateRow,
 		importBtn,
+		container.NewGridWithColumns(2, saveBtn, cutBtn),
 		rangeBtn,
 		coordDisplayEntry,
 		copyResetRow,
