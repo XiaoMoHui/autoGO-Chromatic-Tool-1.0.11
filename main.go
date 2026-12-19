@@ -136,6 +136,9 @@ var (
 	// 框选范围后是否自动复制
 	autoCopyRangeEnabled = true
 
+	// 取色后是否根据取色点自动更新范围（默认关闭，由左侧「取色自动更新范围」勾选控制）
+	autoRangeEnabled = false
+
 	// 找色模式选择
 	colorModeRadio *widget.RadioGroup
 
@@ -146,8 +149,8 @@ var (
 	magnifierEnabled = true
 
 	// 代码显示框（与找色测试结果共用同一个输出框）
-	codeDisplayEntry        *widget.Entry
-	codeDisplayShowsResult  bool
+	codeDisplayEntry       *widget.Entry
+	codeDisplayShowsResult bool
 
 	// 图色面板 API 字段刷新回调
 	updateImagesAPIFields func() string
@@ -2844,6 +2847,30 @@ const (
 	imageDragPan
 	imageDragRange
 	imageDragPoint
+	imageDragRectMove
+	imageDragRectResize
+)
+
+// rectHandle 表示范围矩形上可拖拽的手柄/操作区域
+type rectHandle int
+
+const (
+	rectHandleNone rectHandle = iota
+	rectHandleMove
+	rectHandleTopLeft
+	rectHandleTop
+	rectHandleTopRight
+	rectHandleRight
+	rectHandleBottomRight
+	rectHandleBottom
+	rectHandleBottomLeft
+	rectHandleLeft
+)
+
+// 范围矩形手柄在屏幕上的命中半径与显示尺寸（dp）
+const (
+	rectHandleHitRadius float32 = 6
+	rectHandleSize      float32 = 8
 )
 
 const (
@@ -2858,6 +2885,7 @@ const (
 	colorPointTableRowHeight          float32 = 30
 	colorPointTableHeaderHeight       float32 = 28
 	defaultRangeText                          = "0,0,0,0"
+	autoRangePadding                          = 20 // 自动计算范围时向四周扩展的像素边距
 	findTestMarkRadius                        = 10
 	linkedPointHitRadius                      = 12
 	linkedPointMarkRadius                     = 14
@@ -2905,6 +2933,13 @@ type ImageViewer struct {
 	mouseInWidget      bool                                             // 鼠标是否在图片框上
 	nodeToolOnly       bool                                             // 节点工具专用页不响应图色工具操作
 	window             fyne.Window                                      // 窗口引用，用于获取窗口位置
+
+	// 范围矩形二次调整（拖动边框/移动矩形）状态
+	rectEditHandle    rectHandle // 当前拖动的手柄
+	rectEditStartRect MarkRect   // 开始拖动时的矩形
+	rectEditStartX    int        // 开始拖动时的图像X坐标
+	rectEditStartY    int        // 开始拖动时的图像Y坐标
+	hoverRectHandle   rectHandle // 鼠标悬停的手柄，用于光标反馈
 }
 
 // imageScrollContainer 统一处理图像区域的滚轮事件。
@@ -3182,10 +3217,14 @@ func restoreTabData(tab *container.TabItem) {
 			rectCoordEntry.SetText(fmt.Sprintf("%d,%d,%d,%d",
 				lastRect.X1, lastRect.Y1, lastRect.X2, lastRect.Y2))
 		} else if rectCoordEntry != nil {
-			// 如果没有手动框选，根据标记点自动计算矩形范围
-			autoRect := calculateAutoRect()
-			if autoRect != "" {
-				rectCoordEntry.SetText(autoRect)
+			// 如果没有手动框选，开启自动更新范围时根据标记点自动计算矩形范围
+			if autoRangeEnabled {
+				autoRect := calculateAutoRect()
+				if autoRect != "" {
+					rectCoordEntry.SetText(autoRect)
+				} else {
+					rectCoordEntry.SetText(defaultRangeText)
+				}
 			} else {
 				rectCoordEntry.SetText(defaultRangeText)
 			}
@@ -3601,20 +3640,11 @@ func calculateAutoRect() string {
 		return ""
 	}
 
-	// 如果只有一个点，创建一个小的矩形范围
-	if minX == maxX && minY == maxY {
-		// 以该点为中心，创建一个10x10的矩形
-		minX -= 5
-		minY -= 5
-		maxX += 5
-		maxY += 5
-	}
-
-	// 添加一些边距（10像素）
-	minX -= 10
-	minY -= 10
-	maxX += 10
-	maxY += 10
+	// 四周增加边距，让自动范围不会贴得太紧
+	minX -= autoRangePadding
+	minY -= autoRangePadding
+	maxX += autoRangePadding
+	maxY += autoRangePadding
 
 	// 确保坐标不为负数
 	if minX < 0 {
@@ -5031,8 +5061,8 @@ func addColorPointToList(x, y int, colorHex string, selected bool) {
 		refreshColorList()
 	}
 
-	// 如果当前没有手动框选矩形，自动更新矩形范围
-	if imageViewer != nil && !imageViewer.manualRectSelected && rectCoordEntry != nil {
+	// 如果当前没有手动框选矩形，且开启了自动更新范围，则自动更新矩形范围
+	if autoRangeEnabled && imageViewer != nil && !imageViewer.manualRectSelected && rectCoordEntry != nil {
 		autoRect := calculateAutoRect()
 		if autoRect != "" {
 			rectCoordEntry.SetText(autoRect)
@@ -5072,6 +5102,171 @@ func (v *ImageViewer) AddRect(x1, y1, x2, y2 int, c color.Color) {
 	}
 
 	v.Refresh() // 刷新视图以显示新矩形
+}
+
+func normalizeMarkRect(rect MarkRect) MarkRect {
+	if rect.X1 > rect.X2 {
+		rect.X1, rect.X2 = rect.X2, rect.X1
+	}
+	if rect.Y1 > rect.Y2 {
+		rect.Y1, rect.Y2 = rect.Y2, rect.Y1
+	}
+	return rect
+}
+
+func clampInt(v, lo, hi int) int {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// rectHandleAt 根据图像坐标命中范围矩形的手柄或内部移动区域。
+func rectHandleAt(rect MarkRect, x, y, tol int) rectHandle {
+	rect = normalizeMarkRect(rect)
+	if x < rect.X1-tol || x > rect.X2+tol || y < rect.Y1-tol || y > rect.Y2+tol {
+		return rectHandleNone
+	}
+
+	nearLeft := abs(x-rect.X1) <= tol
+	nearRight := abs(x-rect.X2) <= tol
+	nearTop := abs(y-rect.Y1) <= tol
+	nearBottom := abs(y-rect.Y2) <= tol
+
+	switch {
+	case nearLeft && nearTop:
+		return rectHandleTopLeft
+	case nearRight && nearTop:
+		return rectHandleTopRight
+	case nearRight && nearBottom:
+		return rectHandleBottomRight
+	case nearLeft && nearBottom:
+		return rectHandleBottomLeft
+	case nearTop:
+		return rectHandleTop
+	case nearBottom:
+		return rectHandleBottom
+	case nearLeft:
+		return rectHandleLeft
+	case nearRight:
+		return rectHandleRight
+	case x >= rect.X1 && x <= rect.X2 && y >= rect.Y1 && y <= rect.Y2:
+		return rectHandleMove
+	}
+	return rectHandleNone
+}
+
+// editableRangeRect 返回当前可二次调整的范围矩形。
+func (v *ImageViewer) editableRangeRect() (MarkRect, bool) {
+	if v == nil || v.nodeToolOnly || v.rangeSelectMode || !v.manualRectSelected || len(v.markRects) == 0 || v.image == nil {
+		return MarkRect{}, false
+	}
+	return normalizeMarkRect(v.markRects[0]), true
+}
+
+func (v *ImageViewer) rectEditHitTolerance() int {
+	scale := float64(v.currentZoomScale())
+	if scale <= 0 {
+		scale = 1
+	}
+	tol := int(math.Ceil(float64(rectHandleHitRadius) / scale))
+	if tol < 2 {
+		tol = 2
+	}
+	return tol
+}
+
+// applyRectDrag 根据拖动起点、手柄和当前鼠标位置计算新的范围矩形，并限制在图像范围内。
+func applyRectDrag(start MarkRect, handle rectHandle, startX, startY, mouseX, mouseY int, bounds image.Rectangle) MarkRect {
+	r := normalizeMarkRect(start)
+	minX, minY := bounds.Min.X, bounds.Min.Y
+	maxX, maxY := bounds.Max.X-1, bounds.Max.Y-1
+	if maxX < minX {
+		maxX = minX
+	}
+	if maxY < minY {
+		maxY = minY
+	}
+
+	dx := mouseX - startX
+	dy := mouseY - startY
+
+	if handle == rectHandleMove {
+		if r.X2+dx > maxX {
+			dx = maxX - r.X2
+		}
+		if r.X1+dx < minX {
+			dx = minX - r.X1
+		}
+		if r.Y2+dy > maxY {
+			dy = maxY - r.Y2
+		}
+		if r.Y1+dy < minY {
+			dy = minY - r.Y1
+		}
+		r.X1 += dx
+		r.X2 += dx
+		r.Y1 += dy
+		r.Y2 += dy
+		return r
+	}
+
+	// 保证起始矩形至少有 1 像素的宽高，避免边界手柄无法操作
+	if r.X2 <= r.X1 {
+		r.X2 = min(r.X1+1, maxX)
+	}
+	if r.Y2 <= r.Y1 {
+		r.Y2 = min(r.Y1+1, maxY)
+	}
+
+	switch handle {
+	case rectHandleTopLeft:
+		r.X1 = clampInt(r.X1+dx, minX, r.X2-1)
+		r.Y1 = clampInt(r.Y1+dy, minY, r.Y2-1)
+	case rectHandleTop:
+		r.Y1 = clampInt(r.Y1+dy, minY, r.Y2-1)
+	case rectHandleTopRight:
+		r.X2 = clampInt(r.X2+dx, r.X1+1, maxX)
+		r.Y1 = clampInt(r.Y1+dy, minY, r.Y2-1)
+	case rectHandleRight:
+		r.X2 = clampInt(r.X2+dx, r.X1+1, maxX)
+	case rectHandleBottomRight:
+		r.X2 = clampInt(r.X2+dx, r.X1+1, maxX)
+		r.Y2 = clampInt(r.Y2+dy, r.Y1+1, maxY)
+	case rectHandleBottom:
+		r.Y2 = clampInt(r.Y2+dy, r.Y1+1, maxY)
+	case rectHandleBottomLeft:
+		r.X1 = clampInt(r.X1+dx, minX, r.X2-1)
+		r.Y2 = clampInt(r.Y2+dy, r.Y1+1, maxY)
+	case rectHandleLeft:
+		r.X1 = clampInt(r.X1+dx, minX, r.X2-1)
+	default:
+		return normalizeMarkRect(start)
+	}
+	return r
+}
+
+// updateRangeRectFromDrag 把拖动结果写回当前范围矩形和坐标输入框。
+func (v *ImageViewer) updateRangeRectFromDrag(mouseX, mouseY int) {
+	if v == nil || len(v.markRects) == 0 || v.image == nil {
+		return
+	}
+	dragged := applyRectDrag(v.rectEditStartRect, v.rectEditHandle, v.rectEditStartX, v.rectEditStartY, mouseX, mouseY, v.image.Bounds())
+	dragged.Color = v.markRects[0].Color
+	v.markRects[0] = dragged
+
+	if rectCoordEntry != nil {
+		text := fmt.Sprintf("%d,%d,%d,%d", dragged.X1, dragged.Y1, dragged.X2, dragged.Y2)
+		if rectCoordEntry.Text != text {
+			rectCoordEntry.SetText(text)
+		}
+	}
 }
 
 func highlightRectsForPoints(img image.Image, points []image.Point, radius int, c color.Color) []MarkRect {
@@ -5232,8 +5427,8 @@ func (v *ImageViewer) ClearLinkedPointHighlight() {
 
 // 更新区域坐标为所有点的外包围盒
 func (v *ImageViewer) updateBoundingBox() {
-	// 如果是手动框选的区域，不自动更新
-	if v.manualRectSelected {
+	// 未开启自动更新范围，或当前是手动框选的区域，不自动更新
+	if !autoRangeEnabled || v.manualRectSelected {
 		return
 	}
 
@@ -5263,11 +5458,11 @@ func (v *ImageViewer) updateBoundingBox() {
 		}
 	}
 
-	// 向外扩展10像素
-	minX -= 10
-	minY -= 10
-	maxX += 10
-	maxY += 10
+	// 向外扩展边距
+	minX -= autoRangePadding
+	minY -= autoRangePadding
+	maxX += autoRangePadding
+	maxY += autoRangePadding
 
 	// 确保不超出图像边界
 	if v.image != nil {
@@ -5311,6 +5506,7 @@ func (v *ImageViewer) ClearMarks() {
 
 	// 重置手动框选标志
 	v.manualRectSelected = false
+	v.hoverRectHandle = rectHandleNone
 
 	// 清空颜色点列表
 	colorPoints = colorPoints[:0]
@@ -5353,6 +5549,9 @@ func (v *ImageViewer) SetRangeSelectMode(enabled bool) {
 		return
 	}
 	v.rangeSelectMode = enabled
+	if enabled {
+		v.hoverRectHandle = rectHandleNone
+	}
 	if !enabled {
 		v.tempRect = nil
 		v.dragMode = imageDragNone
@@ -5501,6 +5700,7 @@ func (v *ImageViewer) ResetRangeSelection() {
 
 	v.markRects = v.markRects[:0]
 	v.manualRectSelected = false
+	v.hoverRectHandle = rectHandleNone
 	v.tempRect = nil
 	v.SetRangeSelectMode(false)
 	setRectCoordText(defaultRangeText)
@@ -5599,10 +5799,24 @@ func (v *ImageViewer) MouseDown(e *desktop.MouseEvent) {
 	v.lastDragAbs = e.AbsolutePosition
 	v.isDragging = true
 	v.dragMode = imageDragPan
+	v.rectEditHandle = rectHandleNone
 	if v.rangeSelectMode {
 		v.dragMode = imageDragRange
 	} else if !v.nodeToolOnly && e.Modifier&fyne.KeyModifierControl != 0 {
 		v.dragMode = imageDragPoint
+	} else if rangeRect, ok := v.editableRangeRect(); ok {
+		// 已有手动框选范围时，拖动边框/角点调整范围，拖动内部平移整个范围
+		if handle := rectHandleAt(rangeRect, mouseX, mouseY, v.rectEditHitTolerance()); handle != rectHandleNone {
+			v.rectEditHandle = handle
+			v.rectEditStartRect = rangeRect
+			v.rectEditStartX = mouseX
+			v.rectEditStartY = mouseY
+			if handle == rectHandleMove {
+				v.dragMode = imageDragRectMove
+			} else {
+				v.dragMode = imageDragRectResize
+			}
+		}
 	}
 
 	// 清除任何现有的临时矩形
@@ -5635,6 +5849,7 @@ func (v *ImageViewer) MouseUp(e *desktop.MouseEvent) {
 
 	var rangeSelectedCallback func(image.Rectangle)
 	var selectedRange image.Rectangle
+	rectEdited := false
 	switch v.dragMode {
 	case imageDragRange:
 		if dist > 4 && v.tempRect != nil {
@@ -5646,10 +5861,25 @@ func (v *ImageViewer) MouseUp(e *desktop.MouseEvent) {
 		}
 		v.onRangeSelected = nil
 		v.SetRangeSelectMode(false)
+		v.hoverRectHandle = rectHandleNone
+	case imageDragRectMove, imageDragRectResize:
+		if dist > 0 {
+			v.updateRangeRectFromDrag(mouseX, mouseY)
+			rectEdited = true
+		}
+		v.hoverRectHandle = v.rectEditHandle
 	case imageDragPoint:
 		if dist <= 4 {
 			v.addPointAt(mouseX, mouseY)
 		}
+		v.hoverRectHandle = rectHandleNone
+	default:
+		v.hoverRectHandle = rectHandleNone
+	}
+
+	// 二次调整范围后，沿用“范围自动复制”设置复制最新坐标
+	if rectEdited && autoCopyRangeEnabled && rectCoordEntry != nil && v.window != nil {
+		v.window.Clipboard().SetContent(rectCoordEntry.Text)
 	}
 
 	// 清除临时矩形
@@ -5658,6 +5888,7 @@ func (v *ImageViewer) MouseUp(e *desktop.MouseEvent) {
 	// 重置拖动状态
 	v.isDragging = false
 	v.dragMode = imageDragNone
+	v.rectEditHandle = rectHandleNone
 
 	// 鼠标弹起时重新显示放大镜
 	if magnifierEnabled && v.magnifier != nil {
@@ -5858,11 +6089,24 @@ func (v *ImageViewer) CreateRenderer() fyne.WidgetRenderer {
 	tempRectObj.FillColor = color.RGBA{0, 0, 0, 0} // 透明填充
 	tempRectObj.Hide()                             // 初始时隐藏
 
+	// 范围矩形可拖拽手柄（四角 + 四边中点），默认隐藏
+	rectHandles := make([]fyne.CanvasObject, 0, 8)
+	for i := 0; i < 8; i++ {
+		handle := canvas.NewRectangle(color.NRGBA{255, 255, 255, 235})
+		handle.StrokeWidth = 1
+		handle.StrokeColor = color.NRGBA{255, 0, 0, 255}
+		handle.Hide()
+		rectHandles = append(rectHandles, handle)
+	}
+	objects := []fyne.CanvasObject{v.displayImage, tempRectObj}
+	objects = append(objects, rectHandles...)
+
 	return &imageViewerRenderer{
 		viewer:        v,
-		objects:       []fyne.CanvasObject{v.displayImage, tempRectObj},
+		objects:       objects,
 		points:        []fyne.CanvasObject{},
 		rects:         []fyne.CanvasObject{},
+		rectHandles:   rectHandles,
 		findTestRects: []fyne.CanvasObject{},
 		linkedRects:   []fyne.CanvasObject{},
 		nodeRects:     []fyne.CanvasObject{},
@@ -5889,10 +6133,24 @@ func (v *ImageViewer) MouseMoved(e *desktop.MouseEvent) {
 	v.lastMouseX = mouseX
 	v.lastMouseY = mouseY
 
+	// 未拖动时记录鼠标悬停的手柄，用于光标反馈
+	if !v.isDragging {
+		v.hoverRectHandle = rectHandleNone
+		if rangeRect, ok := v.editableRangeRect(); ok {
+			v.hoverRectHandle = rectHandleAt(rangeRect, mouseX, mouseY, v.rectEditHitTolerance())
+		}
+	}
+
 	if v.isDragging && v.dragMode == imageDragPan {
 		delta := e.AbsolutePosition.Subtract(v.lastDragAbs)
 		v.panBy(delta)
 		v.lastDragAbs = e.AbsolutePosition
+	}
+
+	// 拖动范围矩形边框/内部时实时更新范围
+	if v.isDragging && (v.dragMode == imageDragRectMove || v.dragMode == imageDragRectResize) {
+		v.updateRangeRectFromDrag(mouseX, mouseY)
+		v.Refresh()
 	}
 
 	// 范围模式拖动时更新临时矩形
@@ -6091,7 +6349,24 @@ func (v *ImageViewer) TypedKey(key *fyne.KeyEvent) {
 }
 
 func (v *ImageViewer) CursorType() desktop.Cursor {
-	return desktop.CrosshairCursor
+	return v.Cursor()
+}
+
+// Cursor 根据悬停位置返回合适的光标（拖拽范围边框时切换为缩放/移动光标）
+func (v *ImageViewer) Cursor() desktop.Cursor {
+	if v.rangeSelectMode {
+		return desktop.CrosshairCursor
+	}
+	switch v.hoverRectHandle {
+	case rectHandleLeft, rectHandleRight:
+		return desktop.HResizeCursor
+	case rectHandleTop, rectHandleBottom:
+		return desktop.VResizeCursor
+	case rectHandleMove, rectHandleTopLeft, rectHandleTopRight, rectHandleBottomRight, rectHandleBottomLeft:
+		return desktop.PointerCursor
+	default:
+		return desktop.CrosshairCursor
+	}
 }
 
 // 获取图像尺寸
@@ -6109,6 +6384,7 @@ type imageViewerRenderer struct {
 	objects       []fyne.CanvasObject
 	points        []fyne.CanvasObject // 用于绘制点的对象
 	rects         []fyne.CanvasObject // 用于绘制矩形的对象
+	rectHandles   []fyne.CanvasObject // 用于绘制范围矩形可拖拽手柄的对象
 	findTestRects []fyne.CanvasObject // 用于绘制找色测试结果高亮框的对象
 	linkedRects   []fyne.CanvasObject // 用于绘制图像点和列表联动高亮框的对象
 	nodeRects     []fyne.CanvasObject // 用于绘制节点工具全部节点框的对象
@@ -6136,6 +6412,7 @@ func (r *imageViewerRenderer) Layout(size fyne.Size) {
 
 	// 调整矩形标记的位置
 	r.updateRectsLayout()
+	r.updateRectHandlesLayout()
 
 	// 调整找色测试高亮框的位置
 	r.updateFindTestRectsLayout()
@@ -6168,6 +6445,7 @@ func (r *imageViewerRenderer) Refresh() {
 	allObjects = append(allObjects, r.linkedRects...)
 	allObjects = append(allObjects, r.nodeSelected...)
 	allObjects = append(allObjects, r.findTestRects...)
+	allObjects = append(allObjects, r.rectHandles...)
 	if r.viewer.contextMenu != nil {
 		allObjects = append(allObjects, r.viewer.contextMenu)
 	}
@@ -6176,6 +6454,7 @@ func (r *imageViewerRenderer) Refresh() {
 	// 强制刷新所有点和矩形的大小和位置
 	r.updatePointsLayout()
 	r.updateRectsLayout()
+	r.updateRectHandlesLayout()
 	r.updateFindTestRectsLayout()
 	r.updateLinkedRectsLayout()
 	r.updateNodeRectsLayout()
@@ -6187,6 +6466,9 @@ func (r *imageViewerRenderer) Refresh() {
 	}
 	for _, rect := range r.rects {
 		rect.Refresh()
+	}
+	for _, handle := range r.rectHandles {
+		handle.Refresh()
 	}
 	for _, rect := range r.findTestRects {
 		rect.Refresh()
@@ -6259,6 +6541,56 @@ func (r *imageViewerRenderer) updateRectsLayout() {
 			rect.Move(fyne.NewPos(x, y))
 			rect.Resize(fyne.NewSize(width, height))
 		}
+	}
+}
+
+// 更新范围矩形可拖拽手柄的位置和显示状态
+func (r *imageViewerRenderer) updateRectHandlesLayout() {
+	if len(r.rectHandles) != 8 {
+		return
+	}
+
+	rect, editable := r.viewer.editableRangeRect()
+	if !editable {
+		for _, obj := range r.rectHandles {
+			obj.Hide()
+		}
+		return
+	}
+
+	stroke := rect.Color
+	if stroke == nil {
+		stroke = color.NRGBA{255, 0, 0, 255}
+	}
+	for _, obj := range r.rectHandles {
+		handle := obj.(*canvas.Rectangle)
+		handle.StrokeColor = stroke
+		handle.FillColor = color.NRGBA{255, 255, 255, 235}
+	}
+
+	bounds := r.viewer.image.Bounds()
+	scale := r.viewer.currentZoomScale()
+	x1 := float32(rect.X1-bounds.Min.X) * scale
+	y1 := float32(rect.Y1-bounds.Min.Y) * scale
+	x2 := float32(rect.X2-bounds.Min.X) * scale
+	y2 := float32(rect.Y2-bounds.Min.Y) * scale
+	cx := (x1 + x2) / 2
+	cy := (y1 + y2) / 2
+
+	positions := []fyne.Position{
+		fyne.NewPos(x1, y1), // 左上
+		fyne.NewPos(cx, y1), // 上
+		fyne.NewPos(x2, y1), // 右上
+		fyne.NewPos(x2, cy), // 右
+		fyne.NewPos(x2, y2), // 右下
+		fyne.NewPos(cx, y2), // 下
+		fyne.NewPos(x1, y2), // 左下
+		fyne.NewPos(x1, cy), // 左
+	}
+	for i, obj := range r.rectHandles {
+		obj.Move(fyne.NewPos(positions[i].X-rectHandleSize/2, positions[i].Y-rectHandleSize/2))
+		obj.Resize(fyne.NewSize(rectHandleSize, rectHandleSize))
+		obj.Show()
 	}
 }
 
@@ -7236,6 +7568,7 @@ func main() {
 	imageCodeTemplates = cloneImageCodeTemplates(userConfig.ImageCodeTemplates)
 	magnifierEnabled = userConfig.ShowMagnifier
 	autoCopyRangeEnabled = userConfig.AutoCopyRange
+	autoRangeEnabled = userConfig.ApplyRange
 	gridModeEnabled = userConfig.GridMode
 	gridColsValue = userConfig.GridCols
 	gridRowsValue = userConfig.GridRows
@@ -9027,12 +9360,16 @@ func main() {
 	registerCommand(commandImageColorConversion, func() {
 		showImageColorConversionDialog(w)
 	})
-	applyRangeCheck := widget.NewCheck("选取后应用范围", func(bool) {
+	applyRangeCheck := widget.NewCheck("取色自动更新范围", func(checked bool) {
+		autoRangeEnabled = checked
+		if checked && imageViewer != nil && !imageViewer.manualRectSelected {
+			imageViewer.updateBoundingBox()
+		}
 		if saveCurrentConfig != nil {
 			saveCurrentConfig()
 		}
 	})
-	applyRangeCheck.SetChecked(userConfig.ApplyRange)
+	applyRangeCheck.SetChecked(autoRangeEnabled)
 	autoCopyRangeCheck := widget.NewCheck("自动复制范围", func(checked bool) {
 		autoCopyRangeEnabled = checked
 		if saveCurrentConfig != nil {
